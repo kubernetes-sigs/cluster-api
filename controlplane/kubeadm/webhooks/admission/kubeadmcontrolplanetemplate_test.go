@@ -133,6 +133,31 @@ func TestKubeadmControlPlaneTemplateValidationMetadata(t *testing.T) {
 	})
 }
 
+func TestKubeadmControlPlaneTemplateValidationImageRepository(t *testing.T) {
+	g := NewWithT(t)
+	kcpTemplate := &controlplanev1.KubeadmControlPlaneTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "kubeadmcontrolplanetemplate-test",
+			Namespace: "test",
+		},
+		Spec: controlplanev1.KubeadmControlPlaneTemplateSpec{
+			Template: controlplanev1.KubeadmControlPlaneTemplateResource{
+				Spec: controlplanev1.KubeadmControlPlaneTemplateResourceSpec{
+					KubeadmConfigSpec: bootstrapv1.KubeadmConfigSpec{
+						ClusterConfiguration: bootstrapv1.ClusterConfiguration{
+							ImageRepository: "registry.k8s.io\n",
+						},
+					},
+				},
+			},
+		},
+	}
+	webhook := &KubeadmControlPlaneTemplate{}
+	warnings, err := webhook.ValidateCreate(ctx, kcpTemplate)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(warnings).To(BeEmpty())
+}
+
 func TestKubeadmControlPlaneTemplateUpdateValidation(t *testing.T) {
 	t.Run("update KubeadmControlPlaneTemplate should pass if only defaulted fields are different", func(t *testing.T) {
 		g := NewWithT(t)

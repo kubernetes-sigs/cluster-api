@@ -28,12 +28,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
 	addonsv1 "sigs.k8s.io/cluster-api/api/addons/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/controllers/clustercache"
 	"sigs.k8s.io/cluster-api/internal/test/envtest"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/conditions"
@@ -1048,6 +1052,208 @@ func configMap(name, namespace string, data map[string]string) *corev1.ConfigMap
 			Namespace: namespace,
 		},
 		Data: data,
+	}
+}
+
+func TestClusterResourceSetReconciler_ConnectionDown(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = clusterv1.AddToScheme(scheme)
+	_ = addonsv1.AddToScheme(scheme)
+
+	resourceRef := addonsv1.ResourceRef{Name: "resource-configmap", Kind: "ConfigMap"}
+	disconnectedCluster := &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{
+		Name: "cluster-a-disconnected", Namespace: metav1.NamespaceDefault, Labels: map[string]string{"crs": "true"},
+	}}
+	// Note: The connected cluster is listed after the disconnected one, so the test verifies it does not override
+	// the condition reporting the disconnected cluster.
+	connectedCluster := &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{
+		Name: "cluster-b-connected", Namespace: metav1.NamespaceDefault, Labels: map[string]string{"crs": "true"},
+	}}
+
+	tests := []struct {
+		name             string
+		strategy         addonsv1.ClusterResourceSetStrategy
+		resourceBinding  *addonsv1.ResourceBinding
+		connectedCluster bool
+		wantCondition    metav1.Condition
+	}{
+		{
+			name:     "should report the cluster waiting for connection if a resource was never applied to it",
+			strategy: addonsv1.ClusterResourceSetStrategyApplyOnce,
+			wantCondition: metav1.Condition{
+				Type:    addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  addonsv1.ClusterResourceSetResourcesNotAppliedReason,
+				Message: "Waiting for connection to Cluster cluster-a-disconnected to apply resources",
+			},
+		},
+		{
+			name:            "should report the cluster waiting for connection if the previous apply of a resource failed",
+			strategy:        addonsv1.ClusterResourceSetStrategyApplyOnce,
+			resourceBinding: &addonsv1.ResourceBinding{ResourceRef: resourceRef, Applied: new(false)},
+			wantCondition: metav1.Condition{
+				Type:    addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  addonsv1.ClusterResourceSetResourcesNotAppliedReason,
+				Message: "Waiting for connection to Cluster cluster-a-disconnected to apply resources",
+			},
+		},
+		{
+			name:             "should report the cluster waiting for connection even if resources are applied to another cluster",
+			strategy:         addonsv1.ClusterResourceSetStrategyApplyOnce,
+			connectedCluster: true,
+			wantCondition: metav1.Condition{
+				Type:    addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  addonsv1.ClusterResourceSetResourcesNotAppliedReason,
+				Message: "Waiting for connection to Cluster cluster-a-disconnected to apply resources",
+			},
+		},
+		{
+			name:            "should report resources as applied if there is nothing to apply",
+			strategy:        addonsv1.ClusterResourceSetStrategyApplyOnce,
+			resourceBinding: &addonsv1.ResourceBinding{ResourceRef: resourceRef, Applied: new(true), Hash: "some-hash"},
+			wantCondition: metav1.Condition{
+				Type:   addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status: metav1.ConditionTrue,
+				Reason: addonsv1.ClusterResourceSetResourcesAppliedReason,
+			},
+		},
+		{
+			name:            "should report resources as applied if a resource that was already applied changed (only log)",
+			strategy:        addonsv1.ClusterResourceSetStrategyReconcile,
+			resourceBinding: &addonsv1.ResourceBinding{ResourceRef: resourceRef, Applied: new(true), Hash: "outdated-hash"},
+			wantCondition: metav1.Condition{
+				Type:   addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status: metav1.ConditionTrue,
+				Reason: addonsv1.ClusterResourceSetResourcesAppliedReason,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			clusterResourceSet := &addonsv1.ClusterResourceSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "crs",
+					Namespace:  metav1.NamespaceDefault,
+					Finalizers: []string{addonsv1.ClusterResourceSetFinalizer},
+				},
+				Spec: addonsv1.ClusterResourceSetSpec{
+					ClusterSelector: metav1.LabelSelector{MatchLabels: map[string]string{"crs": "true"}},
+					Resources:       []addonsv1.ResourceRef{resourceRef},
+					Strategy:        string(tt.strategy),
+				},
+			}
+			resourceConfigMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceRef.Name, Namespace: metav1.NamespaceDefault},
+				Data: map[string]string{"cm": `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: applied-configmap
+  namespace: default`},
+			}
+			objs := []client.Object{clusterResourceSet, resourceConfigMap, disconnectedCluster.DeepCopy()}
+			if tt.resourceBinding != nil {
+				objs = append(objs, &addonsv1.ClusterResourceSetBinding{
+					ObjectMeta: metav1.ObjectMeta{Name: disconnectedCluster.Name, Namespace: disconnectedCluster.Namespace},
+					Spec: addonsv1.ClusterResourceSetBindingSpec{
+						ClusterName: disconnectedCluster.Name,
+						Bindings: []addonsv1.ResourceSetBinding{{
+							ClusterResourceSetName: clusterResourceSet.Name,
+							Resources:              []addonsv1.ResourceBinding{*tt.resourceBinding},
+						}},
+					},
+				})
+			}
+
+			// Note: Only the clusters added to the fake ClusterCache are connected.
+			clusterCache := clustercache.NewFakeEmptyClusterCache()
+			remoteClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			if tt.connectedCluster {
+				objs = append(objs, connectedCluster.DeepCopy())
+				clusterCache = clustercache.NewFakeClusterCache(remoteClient, client.ObjectKeyFromObject(connectedCluster))
+			}
+
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&addonsv1.ClusterResourceSet{}).Build()
+			r := &Reconciler{
+				Client:       c,
+				ClusterCache: clusterCache,
+			}
+
+			// Reconcile twice, because the first reconcile only sets the Paused condition.
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(clusterResourceSet)}
+			for range 2 {
+				res, err := r.Reconcile(ctx, req)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(res.IsZero()).To(BeTrue())
+			}
+
+			g.Expect(c.Get(ctx, req.NamespacedName, clusterResourceSet)).To(Succeed())
+			condition := conditions.Get(clusterResourceSet, addonsv1.ClusterResourceSetResourcesAppliedCondition)
+			g.Expect(condition).ToNot(BeNil())
+			g.Expect(*condition).To(conditions.MatchCondition(tt.wantCondition, conditions.IgnoreLastTransitionTime(true)))
+			// The deprecated v1beta1 condition reports the same status.
+			g.Expect(v1beta1conditions.Get(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition)).ToNot(BeNil())
+			g.Expect(string(v1beta1conditions.Get(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition).Status)).To(Equal(string(tt.wantCondition.Status)))
+
+			// The binding of the disconnected cluster is created, but resources are not applied while the connection is down.
+			binding := &addonsv1.ClusterResourceSetBinding{}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(disconnectedCluster), binding)).To(Succeed())
+			g.Expect(binding.Spec.Bindings).To(HaveLen(1))
+			if tt.resourceBinding == nil {
+				g.Expect(binding.Spec.Bindings[0].Resources).To(BeEmpty())
+			} else {
+				g.Expect(binding.Spec.Bindings[0].Resources).To(HaveLen(1))
+				g.Expect(binding.Spec.Bindings[0].Resources[0].Applied).To(Equal(tt.resourceBinding.Applied))
+				g.Expect(binding.Spec.Bindings[0].Resources[0].Hash).To(Equal(tt.resourceBinding.Hash))
+			}
+
+			if tt.connectedCluster {
+				g.Expect(remoteClient.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: "applied-configmap"}, &corev1.ConfigMap{})).To(Succeed())
+			}
+		})
+	}
+}
+
+func TestWaitingForConnectionMessage(t *testing.T) {
+	clusters := func(names ...string) []*clusterv1.Cluster {
+		clusters := []*clusterv1.Cluster{}
+		for _, name := range names {
+			clusters = append(clusters, &clusterv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		}
+		return clusters
+	}
+
+	tests := []struct {
+		name     string
+		clusters []*clusterv1.Cluster
+		want     string
+	}{
+		{
+			name:     "one cluster",
+			clusters: clusters("a"),
+			want:     "Waiting for connection to Cluster a to apply resources",
+		},
+		{
+			name:     "up to three clusters",
+			clusters: clusters("a", "b", "c"),
+			want:     "Waiting for connection to Clusters a, b, c to apply resources",
+		},
+		{
+			name:     "more than three clusters",
+			clusters: clusters("a", "b", "c", "d", "e"),
+			want:     "Waiting for connection to Clusters a, b, c, ... (2 more) to apply resources",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(waitingForConnectionMessage(tt.clusters)).To(Equal(tt.want))
+		})
 	}
 }
 

@@ -25,7 +25,7 @@ import (
 
 // ClusterResourceSet's ResourcesApplied condition and corresponding reasons.
 const (
-	// ClusterResourceSetResourcesAppliedCondition surfaces wether the resources in the ClusterResourceSet are applied to all matching clusters.
+	// ClusterResourceSetResourcesAppliedCondition surfaces whether the resources in the ClusterResourceSet are applied to all matching clusters.
 	// This indicates all resources exist, and no errors during applying them to all clusters.
 	ClusterResourceSetResourcesAppliedCondition = "ResourcesApplied"
 

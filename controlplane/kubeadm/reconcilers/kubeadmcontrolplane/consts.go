@@ -30,4 +30,9 @@ const (
 	// dependentCertRequeueAfter is how long to wait before checking again to see if
 	// dependent certificates have been created.
 	dependentCertRequeueAfter = 30 * time.Second
+
+	// healthProbesFailingRequeueAfter is how long to wait before checking again if health probes to the workload
+	// cluster are still failing while the connection exists.
+	// Note: It matches the default interval of the health probe of the ClusterCache.
+	healthProbesFailingRequeueAfter = 10 * time.Second
 )

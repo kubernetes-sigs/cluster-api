@@ -105,6 +105,7 @@ var (
 
 	// KCP specific flags.
 
+	remoteConnectionGracePeriod    time.Duration
 	remoteConditionsGracePeriod    time.Duration
 	kubeadmControlPlaneConcurrency int
 	clusterCacheConcurrency        int
@@ -154,6 +155,10 @@ func InitFlags(fs *pflag.FlagSet) {
 
 	fs.BoolVar(&enableContentionProfiling, "contention-profiling", false,
 		"Enable block profiling")
+
+	fs.DurationVar(&remoteConnectionGracePeriod, "remote-connection-grace-period", 50*time.Second,
+		"Grace period after which the RemoteConnectionProbe condition on a Cluster goes to `False`, "+
+			"the grace period starts from the last successful health probe to the workload cluster")
 
 	fs.DurationVar(&remoteConditionsGracePeriod, "remote-conditions-grace-period", 5*time.Minute,
 		"Grace period after which remote conditions (e.g. `APIServerPodHealthy`) are set to `Unknown`, "+
@@ -263,6 +268,10 @@ func main() {
 	restConfig.UserAgent = remote.DefaultClusterAPIUserAgent(controllerName)
 	restConfig.WarningHandler = apiwarnings.DefaultHandler(klog.Background().WithName("API Server Warning"))
 
+	if remoteConditionsGracePeriod <= remoteConnectionGracePeriod {
+		setupLog.Error(pkgerrors.Errorf("--remote-conditions-grace-period must be greater than --remote-connection-grace-period"), "Unable to start manager")
+		os.Exit(1)
+	}
 	if remoteConditionsGracePeriod < 2*time.Minute {
 		// A minimum of 2m is enforced to ensure the ClusterCache always drops the connection before the grace period is reached.
 		// In the worst case the ClusterCache will take FailureThreshold x (Interval + Timeout) = 5x(10s+5s) = 75s to drop a
@@ -448,6 +457,7 @@ func setupReconcilers(ctx context.Context, mgr ctrl.Manager) {
 		EtcdDialTimeout:             etcdDialTimeout,
 		EtcdCallTimeout:             etcdCallTimeout,
 		EtcdLogger:                  etcdLogger,
+		RemoteConnectionGracePeriod: remoteConnectionGracePeriod,
 		RemoteConditionsGracePeriod: remoteConditionsGracePeriod,
 		RuntimeClient:               runtimeClient,
 	}).SetupWithManager(ctx, mgr, controller.Options{

@@ -407,6 +407,7 @@ func TestReconcileClusterNoEndpoints(t *testing.T) {
 	r := &Reconciler{
 		Client:              fakeClient,
 		SecretCachingClient: fakeClient,
+		ClusterCache:        &fakeClusterCache{},
 		recorder:            record.NewFakeRecorder(32),
 		managementCluster: &fakeManagementCluster{
 			Management: &pkg.Management{Client: fakeClient},
@@ -1287,6 +1288,7 @@ kubernetesVersion: metav1.16.1
 		Client:              env,
 		APIReader:           env,
 		SecretCachingClient: secretCachingClient,
+		ClusterCache:        &fakeClusterCache{},
 		DynamicCache:        dynamicCache,
 		controller:          capicontrollerutil.NewFakeController(),
 		recorder:            record.NewFakeRecorder(32),
@@ -1533,6 +1535,7 @@ kubernetesVersion: metav1.16.1`,
 		Client:              env,
 		APIReader:           env,
 		SecretCachingClient: secretCachingClient,
+		ClusterCache:        &fakeClusterCache{},
 		DynamicCache:        dynamicCache,
 		controller:          capicontrollerutil.NewFakeController(),
 		recorder:            record.NewFakeRecorder(32),
@@ -2219,13 +2222,15 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 	}
 
 	testCases := []struct {
-		name                    string
-		controlPlane            *pkg.ControlPlane
-		managementCluster       pkg.ManagementCluster
-		lastProbeSuccessTime    time.Time
-		expectErr               string
-		expectKCPConditions     []metav1.Condition
-		expectMachineConditions []metav1.Condition
+		name                             string
+		controlPlane                     *pkg.ControlPlane
+		managementCluster                pkg.ManagementCluster
+		lastProbeSuccessTime             time.Time
+		consecutiveFailures              int
+		expectErr                        string
+		expectWaitingForConnectionReason string
+		expectKCPConditions              []metav1.Condition
+		expectMachineConditions          []metav1.Condition
 	}{
 		{
 			name: "Cluster control plane is not initialized",
@@ -2798,8 +2803,8 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 					},
 				},
 			},
-			lastProbeSuccessTime: time.Time{}, // probe did not succeed yet
-			expectErr:            "connection to the workload cluster not established yet",
+			lastProbeSuccessTime:             time.Time{}, // probe did not succeed yet
+			expectWaitingForConnectionReason: connectionNotEstablishedYetReason,
 			expectKCPConditions: []metav1.Condition{
 				{
 					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
@@ -2848,8 +2853,8 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 					},
 				},
 			},
-			lastProbeSuccessTime: time.Time{}, // probe did not succeed yet
-			expectErr:            "connection to the workload cluster not established yet",
+			lastProbeSuccessTime:             time.Time{}, // probe did not succeed yet
+			expectWaitingForConnectionReason: connectionNotEstablishedYetReason,
 			expectKCPConditions: []metav1.Condition{
 				{
 					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
@@ -2964,8 +2969,7 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 			// Conditions have not been updated.
 			// remoteConditionsGracePeriod is 5m
 			// control plane is initialized since 4m ago, last probe success was 3m ago.
-			expectErr: "cannot get client for the workload cluster: error getting REST config: " +
-				"connection to the workload cluster is down",
+			expectWaitingForConnectionReason: connectionDownReason,
 			expectKCPConditions: []metav1.Condition{
 				{
 					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
@@ -3021,8 +3025,7 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 			// Conditions have been set.
 			// remoteConditionsGracePeriod is 5m
 			// control plane is initialized since 4m ago, last probe success was 3m ago.
-			expectErr: "cannot get client for the workload cluster: error getting REST config: " +
-				"connection to the workload cluster is down",
+			expectWaitingForConnectionReason: connectionDownReason,
 			expectKCPConditions: []metav1.Condition{
 				{
 					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
@@ -3033,13 +3036,13 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 					Type:    controlplanev1.KubeadmControlPlaneEtcdClusterHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneEtcdClusterConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneControlPlaneComponentsConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 			},
 			expectMachineConditions: []metav1.Condition{
@@ -3047,37 +3050,197 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 					Type:    controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsSetCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineAPIServerPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineControllerManagerPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineSchedulerPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineEtcdPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-3*time.Minute).Format(time.RFC3339)),
+					Message: "Connection issue detected, last successful probe at " + now.Add(-3*time.Minute).Format(time.RFC3339),
+				},
+				{
+					Type:   clusterv1.MachineUpToDateCondition,
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.MachineUpToDateReason,
+				},
+			},
+		},
+		{
+			name: "health probes failing, set conditions as they haven't been set before without connecting to the workload cluster (remote conditions grace period not passed yet)",
+			controlPlane: &pkg.ControlPlane{
+				Cluster: defaultCluster,
+				KCP: func() *controlplanev1.KubeadmControlPlane {
+					kcp := defaultKCP.DeepCopy()
+					for i, condition := range kcp.Status.Conditions {
+						if condition.Type == controlplanev1.KubeadmControlPlaneInitializedCondition {
+							kcp.Status.Conditions[i].LastTransitionTime.Time = now.Add(-4 * time.Minute)
+						}
+					}
+					return kcp
+				}(),
+				Machines: map[string]*clusterv1.Machine{
+					defaultMachine1.Name: defaultMachine1.DeepCopy(),
+					defaultMachine2.Name: defaultMachine2.DeepCopy(),
+				},
+			},
+			// Note: the connection to the workload cluster is not dropped yet; it must not be used.
+			managementCluster: &fakeManagementCluster{
+				WorkloadErr: pkgerrors.New("the workload cluster must not be used while health probes are failing"),
+			},
+			lastProbeSuccessTime:             now.Add(-30 * time.Second),
+			consecutiveFailures:              2,
+			expectWaitingForConnectionReason: healthProbesFailingReason,
+			expectKCPConditions: []metav1.Condition{
+				{
+					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
+					Status: metav1.ConditionTrue,
+					Reason: controlplanev1.KubeadmControlPlaneInitializedReason,
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneEtcdClusterHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneEtcdClusterConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneControlPlaneComponentsConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+			},
+			expectMachineConditions: []metav1.Condition{
+				{
+					Type:    controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsSetCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneMachineAPIServerPodHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneMachineControllerManagerPodHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneMachineSchedulerPodHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneMachineEtcdPodHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:    controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
+					Status:  metav1.ConditionUnknown,
+					Reason:  controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
+					Message: "Connection issue detected, last successful probe at " + now.Add(-30*time.Second).Format(time.RFC3339),
+				},
+				{
+					Type:   clusterv1.MachineUpToDateCondition,
+					Status: metav1.ConditionTrue,
+					Reason: clusterv1.MachineUpToDateReason,
+				},
+			},
+		},
+		{
+			name: "health probes failing, preserve existing conditions without connecting to the workload cluster (remote conditions grace period not passed yet)",
+			controlPlane: &pkg.ControlPlane{
+				Cluster: defaultCluster,
+				KCP: func() *controlplanev1.KubeadmControlPlane {
+					kcp := defaultKCP.DeepCopy()
+					for i, condition := range kcp.Status.Conditions {
+						if condition.Type == controlplanev1.KubeadmControlPlaneInitializedCondition {
+							kcp.Status.Conditions[i].LastTransitionTime.Time = now.Add(-4 * time.Minute)
+						}
+					}
+					conditions.Set(kcp, metav1.Condition{
+						Type:   controlplanev1.KubeadmControlPlaneEtcdClusterHealthyCondition,
+						Status: metav1.ConditionTrue,
+						Reason: controlplanev1.KubeadmControlPlaneEtcdClusterHealthyReason,
+					})
+					conditions.Set(kcp, metav1.Condition{
+						Type:   controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyCondition,
+						Status: metav1.ConditionTrue,
+						Reason: controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyReason,
+					})
+					return kcp
+				}(),
+				Machines: map[string]*clusterv1.Machine{
+					defaultMachine1.Name: func() *clusterv1.Machine {
+						m := defaultMachine1.DeepCopy()
+						conditions.Set(m, metav1.Condition{
+							Type:   controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
+							Status: metav1.ConditionTrue,
+							Reason: controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyReason,
+						})
+						return m
+					}(),
+				},
+			},
+			// Note: the connection to the workload cluster is not dropped yet; it must not be used.
+			managementCluster: &fakeManagementCluster{
+				WorkloadErr: pkgerrors.New("the workload cluster must not be used while health probes are failing"),
+			},
+			lastProbeSuccessTime:             now.Add(-30 * time.Second),
+			consecutiveFailures:              2,
+			expectWaitingForConnectionReason: healthProbesFailingReason,
+			expectKCPConditions: []metav1.Condition{
+				{
+					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
+					Status: metav1.ConditionTrue,
+					Reason: controlplanev1.KubeadmControlPlaneInitializedReason,
+				},
+				{
+					Type:   controlplanev1.KubeadmControlPlaneEtcdClusterHealthyCondition,
+					Status: metav1.ConditionTrue,
+					Reason: controlplanev1.KubeadmControlPlaneEtcdClusterHealthyReason,
+				},
+				{
+					Type:   controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyCondition,
+					Status: metav1.ConditionTrue,
+					Reason: controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyReason,
+				},
+			},
+			expectMachineConditions: []metav1.Condition{
+				{
+					Type:   controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
+					Status: metav1.ConditionTrue,
+					Reason: controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyReason,
 				},
 				{
 					Type:   clusterv1.MachineUpToDateCondition,
@@ -3134,7 +3297,7 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 			// Conditions have been updated.
 			// remoteConditionsGracePeriod is 5m
 			// control plane is initialized since 7m ago, last probe success was 6m ago.
-			expectErr: "connection to the workload cluster is down",
+			expectWaitingForConnectionReason: connectionDownReason,
 			expectKCPConditions: []metav1.Condition{
 				{
 					Type:   controlplanev1.KubeadmControlPlaneInitializedCondition,
@@ -3145,13 +3308,13 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 					Type:    controlplanev1.KubeadmControlPlaneEtcdClusterHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneEtcdClusterConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneControlPlaneComponentsConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 			},
 			expectMachineConditions: []metav1.Condition{
@@ -3159,37 +3322,37 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 					Type:    controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsSetCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineAPIServerPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineControllerManagerPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineSchedulerPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineEtcdPodHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:    controlplanev1.KubeadmControlPlaneMachineEtcdMemberHealthyCondition,
 					Status:  metav1.ConditionUnknown,
 					Reason:  controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
-					Message: fmt.Sprintf("Last successful probe at %s", now.Add(-6*time.Minute).Format(time.RFC3339)),
+					Message: "Connection down, last successful probe at " + now.Add(-6*time.Minute).Format(time.RFC3339),
 				},
 				{
 					Type:   clusterv1.MachineUpToDateCondition,
@@ -3319,6 +3482,7 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 			r := &Reconciler{
 				ClusterCache: &fakeClusterCache{
 					lastProbeSuccessTime: tc.lastProbeSuccessTime,
+					consecutiveFailures:  tc.consecutiveFailures,
 				},
 				RemoteConditionsGracePeriod: 5 * time.Minute,
 			}
@@ -3341,18 +3505,110 @@ func TestKubeadmControlPlaneReconciler_reconcileControlPlaneAndMachinesCondition
 			}
 			tc.controlPlane.SetPatchHelpers(patchHelpers)
 
-			err := r.reconcileControlPlaneAndMachinesConditions(ctx, tc.controlPlane)
+			waitingForConnectionReason, err := r.reconcileControlPlaneAndMachinesConditions(ctx, tc.controlPlane)
 			if tc.expectErr != "" {
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(err.Error()).To(Equal(tc.expectErr))
 			} else {
 				g.Expect(err).ToNot(HaveOccurred())
 			}
+			g.Expect(waitingForConnectionReason).To(Equal(tc.expectWaitingForConnectionReason))
 
 			g.Expect(tc.controlPlane.KCP.GetConditions()).To(conditions.MatchConditions(tc.expectKCPConditions, conditions.IgnoreLastTransitionTime(true)))
 			for _, machine := range tc.controlPlane.Machines {
 				g.Expect(machine.GetConditions()).To(conditions.MatchConditions(tc.expectMachineConditions, conditions.IgnoreLastTransitionTime(true)))
 			}
+		})
+	}
+}
+
+func TestKubeadmControlPlaneReconciler_reconcileWaitingForConnection(t *testing.T) {
+	tests := []struct {
+		name                 string
+		lastProbeSuccessTime time.Time
+		consecutiveFailures  int
+		connected            bool
+		wantResult           ctrl.Result
+	}{
+		{
+			name:                 "health probes failing while the connection exists, should requeue because there is no event if health probes recover",
+			lastProbeSuccessTime: time.Now().Add(-30 * time.Second),
+			consecutiveFailures:  2,
+			connected:            true,
+			wantResult:           ctrl.Result{RequeueAfter: healthProbesFailingRequeueAfter},
+		},
+		{
+			name:                 "connection down, should not requeue because there is an event when the connection is created",
+			lastProbeSuccessTime: time.Now().Add(-2 * time.Minute),
+			consecutiveFailures:  8,
+			connected:            false,
+			wantResult:           ctrl.Result{},
+		},
+		{
+			name:                 "connection down and remote conditions grace period expired, should not requeue because there is an event when the connection is created",
+			lastProbeSuccessTime: time.Now().Add(-6 * time.Minute),
+			consecutiveFailures:  30,
+			connected:            false,
+			wantResult:           ctrl.Result{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			cluster, kcp, tmpl := createClusterWithControlPlane(metav1.NamespaceDefault)
+			cluster.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "nodomain.example.com", Port: 6443}
+			cluster.Status.Initialization.InfrastructureProvisioned = new(true)
+			kcp.Status.Initialization.ControlPlaneInitialized = new(true)
+			conditions.Set(kcp, metav1.Condition{
+				Type:               controlplanev1.KubeadmControlPlaneInitializedCondition,
+				Status:             metav1.ConditionTrue,
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-10 * time.Minute)),
+			})
+			setKCPHealthy(kcp)
+
+			objs := []client.Object{builder.GenericInfrastructureMachineTemplateCRD, cluster.DeepCopy(), kcp.DeepCopy(), tmpl.DeepCopy()}
+			// Because KCP does not generate the cluster certificates after the control plane is initialized, they must exist.
+			clusterCerts := secret.NewCertificatesForInitialControlPlane(&bootstrapv1.ClusterConfiguration{})
+			g.Expect(clusterCerts.Generate()).To(Succeed())
+			for _, c := range clusterCerts {
+				objs = append(objs, c.AsSecret(util.ObjectKey(cluster), *metav1.NewControllerRef(kcp, controlplanev1.GroupVersion.WithKind(kubeadmControlPlaneKind))))
+			}
+
+			fakeClient := newFakeClient(objs...)
+			r := &Reconciler{
+				Client:              fakeClient,
+				SecretCachingClient: fakeClient,
+				DynamicCache:        dynamiccache.NewFakeDynamicCache(fakeClient, setup.DynamicCacheOptions()),
+				ClusterCache: &fakeClusterCache{
+					lastProbeSuccessTime: tt.lastProbeSuccessTime,
+					consecutiveFailures:  tt.consecutiveFailures,
+					connected:            tt.connected,
+				},
+				RemoteConditionsGracePeriod: 5 * time.Minute,
+				managementCluster: &fakeManagementCluster{
+					Reader: fakeClient,
+					// Note: The workload cluster must not be used while waiting for the connection.
+					WorkloadErr: pkgerrors.New("the workload cluster must not be used while waiting for the connection"),
+				},
+			}
+
+			controlPlane := &pkg.ControlPlane{
+				KCP:      kcp,
+				Cluster:  cluster,
+				Machines: collections.Machines{},
+			}
+			controlPlane.InjectTestManagementCluster(r.managementCluster)
+
+			result, err := r.reconcile(ctx, controlPlane)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(result).To(Equal(tt.wantResult))
+			g.Expect(controlPlane.PreflightCheckResults).To(Equal(pkg.PreflightCheckResults{WaitingForConnection: true}))
+
+			// The control plane is not initialized again, i.e. no Machine is created, even if there are no Machines.
+			machineList := &clusterv1.MachineList{}
+			g.Expect(fakeClient.List(ctx, machineList, client.InNamespace(cluster.Namespace))).To(Succeed())
+			g.Expect(machineList.Items).To(BeEmpty())
 		})
 	}
 }
@@ -3566,13 +3822,19 @@ func TestKubeadmControlPlaneReconciler_forwardLeaderShip(t *testing.T) {
 type fakeClusterCache struct {
 	clustercache.ClusterCache
 	lastProbeSuccessTime time.Time
+	consecutiveFailures  int
+	connected            bool
+}
+
+func (cc *fakeClusterCache) Connected(_ context.Context, _ client.ObjectKey) bool {
+	return cc.connected
 }
 
 func (cc *fakeClusterCache) GetHealthCheckingState(_ context.Context, _ client.ObjectKey) clustercache.HealthCheckingState {
 	return clustercache.HealthCheckingState{
 		LastProbeTime:        time.Time{},
 		LastProbeSuccessTime: cc.lastProbeSuccessTime,
-		ConsecutiveFailures:  0,
+		ConsecutiveFailures:  cc.consecutiveFailures,
 	}
 }
 
@@ -4889,6 +5151,73 @@ func TestKubeadmControlPlaneReconciler_reconcileDelete(t *testing.T) {
 		g.Expect(kcp.Finalizers).To(BeEmpty())
 		g.Expect(controlPlane.DeletingReason).To(Equal(controlplanev1.KubeadmControlPlaneDeletingDeletionCompletedReason))
 		g.Expect(controlPlane.DeletingMessage).To(Equal("Deletion completed"))
+	})
+
+	t.Run("removes all control plane Machines while the connection to the workload cluster is down", func(t *testing.T) {
+		g := NewWithT(t)
+
+		cluster, kcp, _ := createClusterWithControlPlane(metav1.NamespaceDefault)
+		controllerutil.AddFinalizer(kcp, controlplanev1.KubeadmControlPlaneFinalizer)
+		kcp.Status.Initialization.ControlPlaneInitialized = new(true)
+		conditions.Set(kcp, metav1.Condition{
+			Type:               controlplanev1.KubeadmControlPlaneInitializedCondition,
+			Status:             metav1.ConditionTrue,
+			LastTransitionTime: metav1.NewTime(time.Now().Add(-10 * time.Minute)),
+		})
+		initObjs := []client.Object{cluster.DeepCopy(), kcp.DeepCopy()}
+
+		machines := collections.New()
+		for i := range 3 {
+			m, _ := createMachineNodePair(fmt.Sprintf("test-%d", i), cluster, kcp, true)
+			m.Annotations[controlplanev1.PreTerminateHookCleanupAnnotation] = ""
+			// Note: Block deletion so we can later verify the pre-terminate hook was removed
+			m.Finalizers = []string{"cluster.x-k8s.io/block-deletion"}
+			initObjs = append(initObjs, m)
+			machines.Insert(m)
+		}
+
+		fakeClient := newFakeClient(initObjs...)
+		// Note: The finalizer keeps the KCP around with a deletionTimestamp, which is what reconcileDelete expects.
+		g.Expect(fakeClient.Delete(ctx, kcp)).To(Succeed())
+		g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(kcp), kcp)).To(Succeed())
+
+		r := &Reconciler{
+			Client:              fakeClient,
+			SecretCachingClient: fakeClient,
+			ClusterCache: &fakeClusterCache{
+				lastProbeSuccessTime: time.Now().Add(-6 * time.Minute),
+				consecutiveFailures:  30,
+				connected:            false,
+			},
+			RemoteConditionsGracePeriod: 5 * time.Minute,
+			managementCluster: &fakeManagementCluster{
+				Management: &pkg.Management{Client: fakeClient},
+				// Note: The workload cluster must not be used while the connection is down.
+				WorkloadErr: pkgerrors.New("the workload cluster must not be used while the connection is down"),
+			},
+			controller: capicontrollerutil.NewFakeController(),
+			recorder:   record.NewFakeRecorder(32),
+		}
+
+		controlPlane := &pkg.ControlPlane{
+			KCP:      kcp,
+			Cluster:  cluster,
+			Machines: machines,
+		}
+
+		result, err := r.reconcileDelete(ctx, controlPlane)
+		g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: deleteRequeueAfter}))
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(controlPlane.DeletingReason).To(Equal(controlplanev1.KubeadmControlPlaneDeletingWaitingForMachineDeletionReason))
+
+		// Verify the pre-terminate hook was removed and the deletion was triggered without removing etcd members.
+		controlPlaneMachines := clusterv1.MachineList{}
+		g.Expect(fakeClient.List(ctx, &controlPlaneMachines)).To(Succeed())
+		g.Expect(controlPlaneMachines.Items).To(HaveLen(3))
+		for _, machine := range controlPlaneMachines.Items {
+			g.Expect(machine.Annotations).ToNot(HaveKey(controlplanev1.PreTerminateHookCleanupAnnotation))
+			g.Expect(machine.DeletionTimestamp.IsZero()).To(BeFalse())
+		}
 	})
 
 	t.Run("surfaces control plane Machines in deletion since more than 15m as a list", func(t *testing.T) {

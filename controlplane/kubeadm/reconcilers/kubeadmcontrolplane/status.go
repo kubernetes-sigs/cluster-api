@@ -30,9 +30,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	controlplanev1 "sigs.k8s.io/cluster-api/api/controlplane/kubeadm/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	"sigs.k8s.io/cluster-api/controllers/clustercache"
 	"sigs.k8s.io/cluster-api/controlplane/kubeadm/pkg"
 	"sigs.k8s.io/cluster-api/controlplane/kubeadm/pkg/etcd"
 	internalversion "sigs.k8s.io/cluster-api/internal/util/version"
@@ -164,9 +166,11 @@ func (r *Reconciler) updateStatus(ctx context.Context, controlPlane *pkg.Control
 	setScalingDownCondition(ctx, controlPlane.Cluster, controlPlane.KCP, controlPlane.Machines, controlPlane.PreflightCheckResults)
 	setMachinesReadyCondition(ctx, controlPlane.KCP, controlPlane.Machines)
 	setMachinesUpToDateCondition(ctx, controlPlane.KCP, controlPlane.Machines)
-	setRemediatingCondition(ctx, controlPlane.KCP, controlPlane.MachinesToBeRemediatedByKCP(), controlPlane.UnhealthyMachines())
+	setRemediatingCondition(ctx, controlPlane.KCP, controlPlane.MachinesToBeRemediatedByKCP(), controlPlane.UnhealthyMachines(), controlPlane.PreflightCheckResults.WaitingForConnection)
 	setDeletingCondition(ctx, controlPlane.KCP, controlPlane.DeletingReason, controlPlane.DeletingMessage)
-	setAvailableCondition(ctx, controlPlane.KCP, controlPlane.IsEtcdManaged(), controlPlane.EtcdMembers, controlPlane.EtcdMembersAndMachinesAreMatching, controlPlane.Machines)
+
+	healthCheckingState := r.ClusterCache.GetHealthCheckingState(ctx, client.ObjectKeyFromObject(controlPlane.Cluster))
+	setAvailableCondition(ctx, controlPlane.KCP, controlPlane.IsEtcdManaged(), controlPlane.EtcdMembers, controlPlane.EtcdMembersAndMachinesAreMatching, controlPlane.Machines, healthCheckingState, r.RemoteConnectionGracePeriod, r.RemoteConditionsGracePeriod)
 	if err := setLastRemediation(ctx, controlPlane); err != nil {
 		allErrors = append(allErrors, err)
 	}
@@ -520,7 +524,7 @@ func calculateMissingReferencesMessage(kcp *controlplanev1.KubeadmControlPlane, 
 	return ""
 }
 
-func setRemediatingCondition(ctx context.Context, kcp *controlplanev1.KubeadmControlPlane, machinesToBeRemediated, unhealthyMachines collections.Machines) {
+func setRemediatingCondition(ctx context.Context, kcp *controlplanev1.KubeadmControlPlane, machinesToBeRemediated, unhealthyMachines collections.Machines, waitingForConnection bool) {
 	if len(machinesToBeRemediated) == 0 {
 		message := aggregateUnhealthyMachines(unhealthyMachines)
 		conditions.Set(kcp, metav1.Condition{
@@ -551,11 +555,18 @@ func setRemediatingCondition(ctx context.Context, kcp *controlplanev1.KubeadmCon
 		return
 	}
 
+	message := remediatingCondition.Message
+	// Note: While waiting for the connection, remediation does not start and a remediation in progress can't complete,
+	// because KCP can't check the etcd cluster and remove the etcd member of the Machine being remediated.
+	if waitingForConnection {
+		message = "* Waiting for connection to the workload cluster\n" + message
+	}
+
 	conditions.Set(kcp, metav1.Condition{
 		Type:    remediatingCondition.Type,
 		Status:  metav1.ConditionTrue,
 		Reason:  controlplanev1.KubeadmControlPlaneRemediatingReason,
-		Message: remediatingCondition.Message,
+		Message: message,
 	})
 }
 
@@ -577,7 +588,8 @@ func setDeletingCondition(_ context.Context, kcp *controlplanev1.KubeadmControlP
 	})
 }
 
-func setAvailableCondition(_ context.Context, kcp *controlplanev1.KubeadmControlPlane, etcdIsManaged bool, etcdMembers []*etcd.Member, etcdMembersAndMachinesAreMatching bool, machines collections.Machines) {
+func setAvailableCondition(ctx context.Context, kcp *controlplanev1.KubeadmControlPlane, etcdIsManaged bool, etcdMembers []*etcd.Member, etcdMembersAndMachinesAreMatching bool, machines collections.Machines, healthCheckingState clustercache.HealthCheckingState, remoteConnectionGracePeriod, remoteConditionsGracePeriod time.Duration) {
+	log := ctrl.LoggerFrom(ctx)
 	if !ptr.Deref(kcp.Status.Initialization.ControlPlaneInitialized, false) {
 		conditions.Set(kcp, metav1.Condition{
 			Type:    controlplanev1.KubeadmControlPlaneAvailableCondition,
@@ -588,13 +600,81 @@ func setAvailableCondition(_ context.Context, kcp *controlplanev1.KubeadmControl
 		return
 	}
 
+	initializedCondition := conditions.Get(kcp, controlplanev1.KubeadmControlPlaneInitializedCondition)
+	if initializedCondition == nil {
+		// NOTE: this should never happen given that setInitializedCondition is called before this method, and
+		// it always adds an Initialized condition.
+		log.Error(pkgerrors.New("Initialized condition must be set before setting the available condition"), "Failed to set Available condition")
+		conditions.Set(kcp, metav1.Condition{
+			Type:    controlplanev1.KubeadmControlPlaneAvailableCondition,
+			Status:  metav1.ConditionUnknown,
+			Reason:  controlplanev1.KubeadmControlPlaneInternalErrorReason,
+			Message: "Please check controller logs for errors",
+		})
+		return
+	}
+
+	// If remote connection down, it is not possible to determine the control plane availability.
+	// Remote conditions grace period is counted from the latter of last probe success and control plane initialized.
+	if time.Since(maxTime(healthCheckingState.LastProbeSuccessTime, initializedCondition.LastTransitionTime.Time)) > remoteConditionsGracePeriod {
+		conditions.Set(kcp, metav1.Condition{
+			Type:    controlplanev1.KubeadmControlPlaneAvailableCondition,
+			Status:  metav1.ConditionFalse,
+			Reason:  controlplanev1.KubeadmControlPlaneNotAvailableReason,
+			Message: connectionDownPrefix + lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime),
+		})
+		return
+	}
+
+	// If the remote connection is down but the remote conditions grace period is not yet expired, preserve the last known
+	// Available condition: without a connection etcd members and control plane Pods cannot be read, and this must not be
+	// mistaken for "failed to get etcd members".
+	// Note: once the remote connection grace period is expired, surface the connection issue in the message.
+	if healthCheckingState.ConsecutiveFailures > 0 {
+		connectionIssueMessage := connectionIssueDetectedPrefix + lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime)
+
+		availableCondition := conditions.Get(kcp, controlplanev1.KubeadmControlPlaneAvailableCondition)
+		if availableCondition == nil {
+			// There is no last known value to preserve.
+			conditions.Set(kcp, metav1.Condition{
+				Type:    controlplanev1.KubeadmControlPlaneAvailableCondition,
+				Status:  metav1.ConditionUnknown,
+				Reason:  clusterv1.ConnectionDownReason,
+				Message: connectionIssueMessage,
+			})
+			return
+		}
+
+		// Drop the message added by a previous reconcile, otherwise it would be appended again at every reconcile.
+		message := availableCondition.Message
+		if i := strings.LastIndex(message, connectionIssueDetectedPrefix); i >= 0 {
+			message = strings.TrimSuffix(message[:i], "\n")
+		}
+		// Surface the connection issue only after the remote connection grace period expired.
+		if !healthCheckingState.LastProbeSuccessTime.IsZero() && time.Since(healthCheckingState.LastProbeSuccessTime) > remoteConnectionGracePeriod {
+			if message == "" {
+				message = connectionIssueMessage
+			} else {
+				message = message + "\n" + connectionIssueMessage
+			}
+		}
+
+		conditions.Set(kcp, metav1.Condition{
+			Type:    availableCondition.Type,
+			Status:  availableCondition.Status,
+			Reason:  availableCondition.Reason,
+			Message: message,
+		})
+		return
+	}
+
 	if etcdIsManaged {
 		if etcdMembers == nil {
 			// In case the control plane just initialized, give some more time before reporting failed to get etcd members.
 			// Note: Two minutes is the time after which we assume that not getting the list of etcd members is an actual problem.
-			if c := conditions.Get(kcp, controlplanev1.KubeadmControlPlaneInitializedCondition); c != nil &&
-				c.Status == metav1.ConditionTrue &&
-				time.Since(c.LastTransitionTime.Time) < 2*time.Minute {
+			if initializedCondition != nil &&
+				initializedCondition.Status == metav1.ConditionTrue &&
+				time.Since(initializedCondition.LastTransitionTime.Time) < 2*time.Minute {
 				conditions.Set(kcp, metav1.Condition{
 					Type:    controlplanev1.KubeadmControlPlaneAvailableCondition,
 					Status:  metav1.ConditionFalse,
@@ -902,6 +982,10 @@ func minTime(t1, t2 time.Time) time.Time {
 
 func getPreflightMessages(cluster *clusterv1.Cluster, preflightChecks pkg.PreflightCheckResults) []string {
 	additionalMessages := []string{}
+	if preflightChecks.WaitingForConnection {
+		additionalMessages = append(additionalMessages, "* Waiting for connection to the workload cluster")
+	}
+
 	if preflightChecks.TopologyVersionMismatch {
 		v := cluster.Spec.Topology.Version
 		if version, ok := cluster.GetAnnotations()[clusterv1.ClusterTopologyUpgradeStepAnnotation]; ok && version != "" {

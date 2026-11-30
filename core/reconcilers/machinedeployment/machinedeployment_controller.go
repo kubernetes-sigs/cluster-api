@@ -145,7 +145,10 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opt
 		Watches(
 			&clusterv1.Cluster{},
 			handler.EnqueueRequestsFromMapFunc(clusterToMachineDeployments),
-			predicates.ClusterPausedTransitions(mgr.GetScheme(), predicateLog),
+			predicates.Any(mgr.GetScheme(), predicateLog,
+				predicates.ClusterControlPlaneInitialized(mgr.GetScheme(), predicateLog),
+				predicates.ClusterPausedTransitions(mgr.GetScheme(), predicateLog),
+			),
 			// TODO: should this wait for Cluster.Status.InfrastructureReady similar to Infra Machine resources?
 		).Build(ctx, r)
 	if err != nil {

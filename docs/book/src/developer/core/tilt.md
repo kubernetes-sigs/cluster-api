@@ -165,7 +165,7 @@ NB: the default is dynamic and will be "podman" if the string "Podman Engine" is
 **enable_providers** (Array[]String, default=['docker']): A list of the providers to enable. See [available providers](#available-providers)
 for more details.
 
-**enable_core_provider** (bool, default=true): By default, the `core` provider is enabled. This allows to disable it.
+**enable_core_provider** (bool, default=true): By default, the `core` provider is enabled. This allows disabling it.
 
 **preload_images** (bool, default=true): By default, images are preloaded into the kind cluster. This works on most platforms but can fail on Apple Silicon or Docker v29+. Set this to false to skip preloading and let the kubelet pull images on demand.
 
@@ -488,7 +488,7 @@ build it.
 **live_reload_deps**: a list of files/directories to watch. If any of them changes, Tilt rebuilds the manager binary
 for the provider and performs a live update of the running container.
 
-**version**: allows to define the version to be used for the Provider CR. If empty, a default version will
+**version**: allows defining the version to be used for the Provider CR. If empty, a default version will
 be used.
 
 **additional_docker_helper_commands** (String, default=""): Additional commands to be run in the helper image

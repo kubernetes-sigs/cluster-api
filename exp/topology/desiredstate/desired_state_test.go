@@ -1897,6 +1897,7 @@ func TestComputeMachineDeployment(t *testing.T) {
 		WithStrategy(clusterClassStrategy).
 		WithDeletionOrder(clusterClassDeletionOrder).
 		WithMachineHealthCheckClass(clusterClassHealthCheck).
+		WithMachineNaming(clusterv1.MachineNamingSpec{Template: "{{ .cluster.name }}-class-{{ .random }}"}).
 		Build()
 	mcds := []clusterv1.MachineDeploymentClass{*md1}
 	fakeClass := builder.ClusterClass(metav1.NamespaceDefault, "class1").
@@ -1994,6 +1995,7 @@ func TestComputeMachineDeployment(t *testing.T) {
 		},
 		Taints: taints,
 	}
+	mdTopology.MachineNaming = clusterv1.MachineNamingSpec{Template: "{{ .cluster.name }}-topology-{{ .random }}"}
 
 	t.Run("Generates the machine deployment and the referenced templates", func(t *testing.T) {
 		g := NewWithT(t)
@@ -2020,6 +2022,7 @@ func TestComputeMachineDeployment(t *testing.T) {
 		g.Expect(actual.InfrastructureMachineTemplate.GetOwnerReferences()[0].Name).To(Equal(cluster.Name))
 
 		actualMd := actual.Object
+		g.Expect(actualMd.Spec.MachineNaming).To(Equal(mdTopology.MachineNaming))
 		g.Expect(*actualMd.Spec.Replicas).To(Equal(replicas))
 		g.Expect(actualMd.Spec.Rollout.Strategy).To(BeComparableTo(topologyMDStrategy))
 		g.Expect(actualMd.Spec.Template.Spec.MinReadySeconds).To(HaveValue(Equal(topologyMinReadySeconds)))
@@ -2082,6 +2085,7 @@ func TestComputeMachineDeployment(t *testing.T) {
 
 		// checking only values from CC defaults
 		actualMd := actual.Object
+		g.Expect(actualMd.Spec.MachineNaming).To(Equal(md1.MachineNaming))
 		g.Expect(actualMd.Spec.Rollout.Strategy).To(BeComparableTo(clusterClassMDStrategy))
 		g.Expect(actualMd.Spec.Template.Spec.MinReadySeconds).To(HaveValue(Equal(clusterClassMinReadySeconds)))
 		g.Expect(actualMd.Spec.Template.Spec.FailureDomain).To(Equal(clusterClassFailureDomain))

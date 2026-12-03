@@ -725,7 +725,7 @@ type MachineDeploymentTopology struct {
 	// Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`.
 	// Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
 	// +optional
-	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty"`
+	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty,omitzero"`
 
 	// version is the optional Kubernetes version for this MachineDeployment.
 	// When set, it overrides Cluster.spec.topology.version for this MachineDeployment only,

@@ -323,9 +323,10 @@ type MachineDeploymentClass struct {
 
 	// machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment.
 	// If not defined, Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`.
+	// This value can be overridden while defining a Cluster topology using this MachineDeploymentClass.
 	// Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
 	// +optional
-	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty"`
+	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty,omitzero"`
 
 	// nodeDrainTimeout is the total amount of time that the controller will spend on draining a node.
 	// The default value is 0, meaning that the node can be drained without any time limitations.

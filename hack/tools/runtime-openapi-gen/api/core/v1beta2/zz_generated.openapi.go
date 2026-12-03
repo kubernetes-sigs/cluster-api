@@ -3120,7 +3120,7 @@ func schema_cluster_api_api_core_v1beta2_MachineDeploymentClass(ref common.Refer
 					},
 					"machineNaming": {
 						SchemaProps: spec.SchemaProps{
-							Description: "machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment. If not defined, Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`. Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.",
+							Description: "machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment. If not defined, Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`. This value can be overridden while defining a Cluster topology using this MachineDeploymentClass. Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.",
 							Default:     map[string]interface{}{},
 							Ref:         ref("sigs.k8s.io/cluster-api/api/core/v1beta2.MachineNamingSpec"),
 						},

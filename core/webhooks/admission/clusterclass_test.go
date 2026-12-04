@@ -26,6 +26,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/version"
 	utilfeature "k8s.io/component-base/featuregate/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -860,6 +861,194 @@ func TestClusterClassValidation(t *testing.T) {
 							},
 						}).
 						Build()).
+				Build(),
+			expectErr: true,
+		},
+		{
+			name: "create pass if MachineDeployment rollout strategy is valid",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("aa").
+						WithInfrastructureTemplate(
+							builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "infra1").Build()).
+						WithBootstrapTemplate(
+							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
+						WithStrategy(clusterv1.MachineDeploymentClassRolloutStrategy{
+							Type: clusterv1.RollingUpdateMachineDeploymentStrategyType,
+							RollingUpdate: clusterv1.MachineDeploymentClassRolloutStrategyRollingUpdate{
+								MaxUnavailable: new(intstr.FromInt32(0)),
+								MaxSurge:       new(intstr.FromInt32(1)),
+							},
+						}).
+						Build()).
+				Build(),
+		},
+		{
+			name: "create fail if MachineDeployment rollout strategy maxUnavailable is negative",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("aa").
+						WithInfrastructureTemplate(
+							builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "infra1").Build()).
+						WithBootstrapTemplate(
+							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
+						WithStrategy(clusterv1.MachineDeploymentClassRolloutStrategy{
+							Type: clusterv1.RollingUpdateMachineDeploymentStrategyType,
+							RollingUpdate: clusterv1.MachineDeploymentClassRolloutStrategyRollingUpdate{
+								MaxUnavailable: new(intstr.FromInt32(-1)),
+								MaxSurge:       new(intstr.FromInt32(1)),
+							},
+						}).
+						Build()).
+				Build(),
+			expectErr: true,
+		},
+		{
+			name: "create fail if MachineDeployment rollout strategy maxSurge is a negative percentage",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("aa").
+						WithInfrastructureTemplate(
+							builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "infra1").Build()).
+						WithBootstrapTemplate(
+							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
+						WithStrategy(clusterv1.MachineDeploymentClassRolloutStrategy{
+							Type: clusterv1.RollingUpdateMachineDeploymentStrategyType,
+							RollingUpdate: clusterv1.MachineDeploymentClassRolloutStrategyRollingUpdate{
+								MaxUnavailable: new(intstr.FromInt32(0)),
+								MaxSurge:       new(intstr.FromString("-10%")),
+							},
+						}).
+						Build()).
+				Build(),
+			expectErr: true,
+		},
+		{
+			name: "create pass if MachineDeployment MachineHealthCheck remediation values are zero",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("aa").
+						WithInfrastructureTemplate(
+							builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "infra1").Build()).
+						WithBootstrapTemplate(
+							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
+						WithMachineHealthCheckClass(clusterv1.MachineDeploymentClassHealthCheck{
+							Remediation: clusterv1.MachineDeploymentClassHealthCheckRemediation{
+								MaxInFlight: new(intstr.FromInt32(0)),
+								TriggerIf: clusterv1.MachineDeploymentClassHealthCheckRemediationTriggerIf{
+									UnhealthyLessThanOrEqualTo: new(intstr.FromInt32(0)),
+								},
+							},
+						}).
+						Build()).
+				Build(),
+		},
+		{
+			name: "create fail if MachineDeployment MachineHealthCheck remediation maxInFlight is negative",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("aa").
+						WithInfrastructureTemplate(
+							builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "infra1").Build()).
+						WithBootstrapTemplate(
+							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
+						WithMachineHealthCheckClass(clusterv1.MachineDeploymentClassHealthCheck{
+							Remediation: clusterv1.MachineDeploymentClassHealthCheckRemediation{
+								MaxInFlight: new(intstr.FromInt32(-1)),
+							},
+						}).
+						Build()).
+				Build(),
+			expectErr: true,
+		},
+		{
+			name: "create fail if MachineDeployment MachineHealthCheck unhealthyLessThanOrEqualTo is a negative percentage",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("aa").
+						WithInfrastructureTemplate(
+							builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "infra1").Build()).
+						WithBootstrapTemplate(
+							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
+						WithMachineHealthCheckClass(clusterv1.MachineDeploymentClassHealthCheck{
+							Remediation: clusterv1.MachineDeploymentClassHealthCheckRemediation{
+								TriggerIf: clusterv1.MachineDeploymentClassHealthCheckRemediationTriggerIf{
+									UnhealthyLessThanOrEqualTo: new(intstr.FromString("-10%")),
+								},
+							},
+						}).
+						Build()).
+				Build(),
+			expectErr: true,
+		},
+		{
+			name: "create pass if ControlPlane MachineHealthCheck unhealthyLessThanOrEqualTo is zero",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithControlPlaneInfrastructureMachineTemplate(
+					builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "cp-infra1").
+						Build()).
+				WithControlPlaneMachineHealthCheck(clusterv1.ControlPlaneClassHealthCheck{
+					Remediation: clusterv1.ControlPlaneClassHealthCheckRemediation{
+						TriggerIf: clusterv1.ControlPlaneClassHealthCheckRemediationTriggerIf{
+							UnhealthyLessThanOrEqualTo: new(intstr.FromInt32(0)),
+						},
+					},
+				}).
+				Build(),
+		},
+		{
+			name: "create fail if ControlPlane MachineHealthCheck unhealthyLessThanOrEqualTo is negative",
+			in: builder.ClusterClass(metav1.NamespaceDefault, "class1").
+				WithInfrastructureClusterTemplate(
+					builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+				WithControlPlaneTemplate(
+					builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").
+						Build()).
+				WithControlPlaneInfrastructureMachineTemplate(
+					builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "cp-infra1").
+						Build()).
+				WithControlPlaneMachineHealthCheck(clusterv1.ControlPlaneClassHealthCheck{
+					Remediation: clusterv1.ControlPlaneClassHealthCheckRemediation{
+						TriggerIf: clusterv1.ControlPlaneClassHealthCheckRemediationTriggerIf{
+							UnhealthyLessThanOrEqualTo: new(intstr.FromInt32(-1)),
+						},
+					},
+				}).
 				Build(),
 			expectErr: true,
 		},

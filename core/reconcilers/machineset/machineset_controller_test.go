@@ -1796,19 +1796,26 @@ func TestMachineSetReconciler_syncMachines(t *testing.T) {
 	}
 	patch, err := json.Marshal(jsonPatch)
 	g.Expect(err).ToNot(HaveOccurred())
-	for _, object := range []client.Object{updatedInPlaceMutatingMachine, updatedInfraMachine, updatedBootstrapConfig} {
-		g.Expect(env.Client.Patch(ctx, object, client.RawPatch(types.JSONPatchType, patch))).To(Succeed())
-		g.Expect(object.GetManagedFields()).To(BeEmpty())
-	}
 	// syncMachines to run mitigation code.
-	m := *updatedInPlaceMutatingMachine
-	s = &scope{
-		machineSet: ms,
-		machines:   []*clusterv1.Machine{&m},
-		getAndAdoptMachinesForMachineSetSucceeded: true,
-	}
-	_, stopReconcile, err = reconciler.syncMachines(ctx, s)
-	g.Expect(err).ToNot(HaveOccurred())
+	// Note: The Machine controller is running in the background and can write the Machine between the purge and the
+	// syncMachines call. The mitigation patch is sent with the resourceVersion of the Machine passed to syncMachines (to avoid
+	// overwriting concurrent changes), so it fails with a conflict if the Machine changed in the meantime. In a real
+	// MachineSet controller this error is handled by a requeue, so here we retry the purge and syncMachines.
+	var m clusterv1.Machine
+	g.Eventually(func(g Gomega) {
+		for _, object := range []client.Object{updatedInPlaceMutatingMachine, updatedInfraMachine, updatedBootstrapConfig} {
+			g.Expect(env.Client.Patch(ctx, object, client.RawPatch(types.JSONPatchType, patch))).To(Succeed())
+			g.Expect(object.GetManagedFields()).To(BeEmpty())
+		}
+		m = *updatedInPlaceMutatingMachine
+		s = &scope{
+			machineSet: ms,
+			machines:   []*clusterv1.Machine{&m},
+			getAndAdoptMachinesForMachineSetSucceeded: true,
+		}
+		_, stopReconcile, err = reconciler.syncMachines(ctx, s)
+		g.Expect(err).ToNot(HaveOccurred())
+	}, timeout).Should(Succeed())
 	g.Expect(stopReconcile).To(BeTrue())
 	// verify mitigation worked
 	g.Expect(env.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(&m), &m)).To(Succeed())

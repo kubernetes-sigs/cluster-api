@@ -4320,7 +4320,10 @@ func TestReconcileDelete(t *testing.T) {
 				objs = append(objs, contractapi.ToUnstructuredForDelete(bootstrapConfigGVK, tc.bootstrapConfig))
 			}
 
+			// Note: Using fakeScheme instead of the default global scheme, because the fake client adds the Unstructured
+			// kinds to the scheme on Delete and the global scheme is concurrently used by the envtest manager.
 			fakeClient := fake.NewClientBuilder().
+				WithScheme(fakeScheme).
 				WithObjects(objs...).
 				WithStatusSubresource(&clusterv1.Machine{}).
 				Build()

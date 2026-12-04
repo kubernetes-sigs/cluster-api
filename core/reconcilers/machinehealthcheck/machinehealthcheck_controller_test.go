@@ -2054,17 +2054,17 @@ func TestMachineHealthCheck_Reconcile(t *testing.T) {
 		cluster := createCluster(g, ns.Name)
 
 		// Create remediation template resource.
-		infraRemediationResource := map[string]interface{}{
+		infraRemediationResource := map[string]any{
 			"kind":       "GenericExternalRemediation",
 			"apiVersion": builder.RemediationGroupVersion.String(),
-			"metadata":   map[string]interface{}{},
-			"spec": map[string]interface{}{
+			"metadata":   map[string]any{},
+			"spec": map[string]any{
 				"size": "3xlarge",
 			},
 		}
 		infraRemediationTmpl := &unstructured.Unstructured{
-			Object: map[string]interface{}{
-				"spec": map[string]interface{}{
+			Object: map[string]any{
+				"spec": map[string]any{
 					"template": infraRemediationResource,
 				},
 			},

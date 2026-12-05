@@ -210,13 +210,14 @@ func (c *ClusterTopologyBuilder) Build() *clusterv1.Topology {
 
 // MachineDeploymentTopologyBuilder holds the values needed to create a testable MachineDeploymentTopology.
 type MachineDeploymentTopologyBuilder struct {
-	annotations map[string]string
-	class       string
-	name        string
-	version     string
-	replicas    *int32
-	mhc         clusterv1.MachineDeploymentTopologyHealthCheck
-	variables   []clusterv1.ClusterVariable
+	annotations   map[string]string
+	class         string
+	name          string
+	version       string
+	replicas      *int32
+	mhc           clusterv1.MachineDeploymentTopologyHealthCheck
+	machineNaming clusterv1.MachineNamingSpec
+	variables     []clusterv1.ClusterVariable
 }
 
 // MachineDeploymentTopology returns a builder used to create a testable MachineDeploymentTopology.
@@ -262,17 +263,24 @@ func (m *MachineDeploymentTopologyBuilder) WithMachineHealthCheck(mhc clusterv1.
 	return m
 }
 
+// WithMachineNaming sets the machine naming strategy for the MachineDeploymentTopologyBuilder.
+func (m *MachineDeploymentTopologyBuilder) WithMachineNaming(machineNaming clusterv1.MachineNamingSpec) *MachineDeploymentTopologyBuilder {
+	m.machineNaming = machineNaming
+	return m
+}
+
 // Build returns a testable MachineDeploymentTopology with any values passed to the builder.
 func (m *MachineDeploymentTopologyBuilder) Build() clusterv1.MachineDeploymentTopology {
 	md := clusterv1.MachineDeploymentTopology{
 		Metadata: clusterv1.ObjectMeta{
 			Annotations: m.annotations,
 		},
-		Class:       m.class,
-		Name:        m.name,
-		Version:     m.version,
-		Replicas:    m.replicas,
-		HealthCheck: m.mhc,
+		Class:         m.class,
+		Name:          m.name,
+		Version:       m.version,
+		Replicas:      m.replicas,
+		HealthCheck:   m.mhc,
+		MachineNaming: m.machineNaming,
 	}
 
 	if len(m.variables) > 0 {
@@ -606,6 +614,7 @@ type MachineDeploymentClassBuilder struct {
 	strategy                      clusterv1.MachineDeploymentClassRolloutStrategy
 	deletionOrder                 clusterv1.MachineSetDeletionOrder
 	naming                        *clusterv1.MachineDeploymentClassNamingSpec
+	machineNaming                 clusterv1.MachineNamingSpec
 	taints                        []clusterv1.MachineTaint
 }
 
@@ -700,6 +709,12 @@ func (m *MachineDeploymentClassBuilder) WithNaming(n *clusterv1.MachineDeploymen
 	return m
 }
 
+// WithMachineNaming sets the machine naming strategy for the MachineDeploymentClassBuilder.
+func (m *MachineDeploymentClassBuilder) WithMachineNaming(machineNaming clusterv1.MachineNamingSpec) *MachineDeploymentClassBuilder {
+	m.machineNaming = machineNaming
+	return m
+}
+
 // WithTaints sets the Taints for the MachineDeploymentClassBuilder.
 func (m *MachineDeploymentClassBuilder) WithTaints(taints []clusterv1.MachineTaint) *MachineDeploymentClassBuilder {
 	m.taints = taints
@@ -709,7 +724,8 @@ func (m *MachineDeploymentClassBuilder) WithTaints(taints []clusterv1.MachineTai
 // Build creates a full MachineDeploymentClass object with the variables passed to the MachineDeploymentClassBuilder.
 func (m *MachineDeploymentClassBuilder) Build() *clusterv1.MachineDeploymentClass {
 	obj := &clusterv1.MachineDeploymentClass{
-		Class: m.class,
+		Class:         m.class,
+		MachineNaming: m.machineNaming,
 		Metadata: clusterv1.ObjectMeta{
 			Labels:      m.labels,
 			Annotations: m.annotations,

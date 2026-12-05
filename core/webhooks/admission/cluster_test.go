@@ -5184,6 +5184,38 @@ func Test_validateMachineHealthChecks(t *testing.T) {
 	}
 }
 
+func TestValidateTopologyMachineNaming(t *testing.T) {
+	testCases := []struct {
+		name        string
+		template    string
+		expectError bool
+	}{
+		{name: "valid template", template: "{{ .cluster.name }}-{{ .random }}"},
+		{name: "random variable is required", template: "{{ .cluster.name }}", expectError: true},
+		{name: "template must generate DNS1123 names", template: "Invalid-{{ .random }}", expectError: true},
+		{name: "template must parse", template: "{{ .cluster.name", expectError: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			topology := clusterv1.Topology{
+				Workers: clusterv1.WorkersTopology{
+					MachineDeployments: []clusterv1.MachineDeploymentTopology{{
+						Name:          "worker",
+						MachineNaming: clusterv1.MachineNamingSpec{Template: tc.template},
+					}},
+				},
+			}
+			errs := validateTopologyMachineNaming(topology, field.NewPath("spec", "topology"))
+			if tc.expectError {
+				g.Expect(errs).ToNot(BeEmpty())
+				return
+			}
+			g.Expect(errs).To(BeEmpty())
+		})
+	}
+}
+
 func refToUnstructured(ref *clusterv1.ClusterClassTemplateReference) *unstructured.Unstructured {
 	gvk := ref.GroupVersionKind()
 	output := &unstructured.Unstructured{}

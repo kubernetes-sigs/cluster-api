@@ -276,6 +276,7 @@ func (webhook *Cluster) validateTopology(ctx context.Context, oldCluster, newClu
 	allErrs = append(allErrs, validateTopologyMetadata(newCluster.Spec.Topology, fldPath)...)
 
 	allErrs = append(allErrs, validateTopologyRollout(newCluster.Spec.Topology, fldPath)...)
+	allErrs = append(allErrs, validateTopologyMachineNaming(newCluster.Spec.Topology, fldPath)...)
 
 	allErrs = append(allErrs, validateTopologyTaints(newCluster.Spec.Topology, fldPath)...)
 
@@ -378,6 +379,15 @@ func (webhook *Cluster) validateTopology(ctx context.Context, oldCluster, newClu
 	}
 
 	return allWarnings, allErrs
+}
+
+func validateTopologyMachineNaming(topology clusterv1.Topology, fldPath *field.Path) field.ErrorList {
+	allErrs := make(field.ErrorList, 0, len(topology.Workers.MachineDeployments))
+	for _, md := range topology.Workers.MachineDeployments {
+		machineNamingPath := fldPath.Child("workers", "machineDeployments").Key(md.Name).Child("machineNaming")
+		allErrs = append(allErrs, validateMDMachineNaming(md.MachineNaming, machineNamingPath)...)
+	}
+	return allErrs
 }
 
 // validateTopologyVersion validates the versions defined in the topology, from

@@ -1610,6 +1610,7 @@ func TestClusterClassValidation(t *testing.T) {
 						WithBootstrapTemplate(
 							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
 						WithNaming(&clusterv1.MachineDeploymentClassNamingSpec{Template: "{{ .cluster.name }}-md-{{ .machineDeployment.topologyName }}-{{ .random }}"}).
+						WithMachineNaming(clusterv1.MachineNamingSpec{Template: "{{ .cluster.name }}-{{ .random }}"}).
 						Build()).
 				WithWorkerMachinePoolClasses(
 					*builder.MachinePoolClass("bb").
@@ -1978,6 +1979,40 @@ func TestClusterClassValidation(t *testing.T) {
 				return
 			}
 			g.Expect(err).ToNot(HaveOccurred())
+		})
+	}
+}
+
+func TestValidateClusterClassMachineNaming(t *testing.T) {
+	testCases := []struct {
+		name        string
+		template    string
+		expectError bool
+	}{
+		{name: "valid template", template: "{{ .cluster.name }}-{{ .random }}"},
+		{name: "random variable is required", template: "{{ .cluster.name }}", expectError: true},
+		{name: "template must generate DNS1123 names", template: "Invalid-{{ .random }}", expectError: true},
+		{name: "template must parse", template: "{{ .cluster.name", expectError: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			clusterClass := &clusterv1.ClusterClass{
+				Spec: clusterv1.ClusterClassSpec{
+					Workers: clusterv1.WorkersClass{
+						MachineDeployments: []clusterv1.MachineDeploymentClass{{
+							Class:         "worker",
+							MachineNaming: clusterv1.MachineNamingSpec{Template: tc.template},
+						}},
+					},
+				},
+			}
+			errs := validateNamingStrategies(clusterClass)
+			if tc.expectError {
+				g.Expect(errs).ToNot(BeEmpty())
+				return
+			}
+			g.Expect(errs).To(BeEmpty())
 		})
 	}
 }

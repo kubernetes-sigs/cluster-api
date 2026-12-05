@@ -2367,6 +2367,7 @@ _Appears in:_
 | `machineHealthCheck` _[MachineHealthCheckClass](#machinehealthcheckclass)_ | machineHealthCheck defines a MachineHealthCheck for this MachineDeploymentClass. |  | Optional: \{\} <br /> |
 | `failureDomain` _string_ | failureDomain is the failure domain the machines will be created in.<br />Must match a key in the FailureDomains map stored on the cluster object.<br />NOTE: This value can be overridden while defining a Cluster.Topology using this MachineDeploymentClass. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `namingStrategy` _[MachineDeploymentClassNamingStrategy](#machinedeploymentclassnamingstrategy)_ | namingStrategy allows changing the naming pattern used when creating the MachineDeployment. |  | Optional: \{\} <br /> |
+| `machineNaming` _[MachineNamingSpec](#machinenamingspec)_ | machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment.<br />If not defined, Machines will use the default naming pattern: `\{\{ .machineSet.name \}\}-\{\{ .random \}\}`.<br />This value can be overridden while defining a Cluster topology using this MachineDeploymentClass.<br />Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `nodeDrainTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#duration-v1-meta)_ | nodeDrainTimeout is the total amount of time that the controller will spend on draining a node.<br />The default value is 0, meaning that the node can be drained without any time limitations.<br />NOTE: NodeDrainTimeout is different from `kubectl drain --timeout`<br />NOTE: This value can be overridden while defining a Cluster.Topology using this MachineDeploymentClass. |  | Optional: \{\} <br /> |
 | `nodeVolumeDetachTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#duration-v1-meta)_ | nodeVolumeDetachTimeout is the total amount of time that the controller will spend on waiting for all volumes<br />to be detached. The default value is 0, meaning that the volumes can be detached without any time limitations.<br />NOTE: This value can be overridden while defining a Cluster.Topology using this MachineDeploymentClass. |  | Optional: \{\} <br /> |
 | `nodeDeletionTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#duration-v1-meta)_ | nodeDeletionTimeout defines how long the controller will attempt to delete the Node that the Machine<br />hosts, measured from when the deletion of the Node started. A duration of 0 will retry deletion indefinitely.<br />Defaults to 10 seconds.<br />NOTE: This value can be overridden while defining a Cluster.Topology using this MachineDeploymentClass. |  | Optional: \{\} <br /> |
@@ -2537,6 +2538,7 @@ _Appears in:_
 | `metadata` _[ObjectMeta](#objectmeta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
 | `class` _string_ | class is the name of the MachineDeploymentClass used to create the set of worker nodes.<br />This should match one of the deployment classes defined in the ClusterClass object<br />mentioned in the `Cluster.Spec.Class` field. |  | MaxLength: 256 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `name` _string_ | name is the unique identifier for this MachineDeploymentTopology.<br />The value is used with other unique identifiers to create a MachineDeployment's Name<br />(e.g. cluster's name, etc). In case the name is greater than the allowed maximum length,<br />the values are hashed together. |  | MaxLength: 63 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `machineNaming` _[MachineNamingSpec](#machinenamingspec)_ | machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment.<br />If not defined, the value from the MachineDeploymentClass will be used. If neither is defined,<br />Machines will use the default naming pattern: `\{\{ .machineSet.name \}\}-\{\{ .random \}\}`.<br />Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `version` _string_ | version is the optional Kubernetes version for this MachineDeployment.<br />When set, it overrides Cluster.spec.topology.version for this MachineDeployment only,<br />enabling manual version management and upgrade scheduling.<br />It cannot be greater than Cluster.spec.topology.version and it cannot be decreased.<br />Skew between this version and the control plane version is enforced according to the<br />Kubernetes version skew policy.<br />If unset, the MachineDeployment uses Cluster.spec.topology.version and is upgraded together with<br />the Cluster whenever Cluster.spec.topology.version changes.<br />Once set, the MachineDeployment is upgraded only by changing this field, and the field can be<br />unset only if this version is equal to Cluster.spec.topology.version. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `failureDomain` _string_ | failureDomain is the failure domain the machines will be created in.<br />Must match a key in the FailureDomains map stored on the cluster object. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `replicas` _integer_ | replicas is the number of worker nodes belonging to this set.<br />If the value is nil, the MachineDeployment is created without the number of Replicas (defaulting to 1)<br />and it's assumed that an external entity (like cluster autoscaler) is responsible for the management<br />of this value. |  | Optional: \{\} <br /> |
@@ -2894,6 +2896,25 @@ MachineList contains a list of Machine.
 | `kind` _string_ | `MachineList` | | |
 | `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.35/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  | Optional: \{\} <br /> |
 | `items` _[Machine](#machine) array_ | items is the list of Machines. |  |  |
+
+
+#### MachineNamingSpec
+
+
+
+MachineNamingSpec allows changing the naming pattern used when creating Machines.
+Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
+
+_Validation:_
+- MinProperties: 1
+
+_Appears in:_
+- [MachineDeploymentClass](#machinedeploymentclass)
+- [MachineDeploymentTopology](#machinedeploymenttopology)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `template` _string_ | template defines the template to use for generating the names of the Machine objects.<br />If not defined, it will fallback to `\{\{ .machineSet.name \}\}-\{\{ .random \}\}`.<br />If the generated name string exceeds 63 characters, it will be trimmed to 58 characters and concatenated with a random suffix of length 5.<br />Length of the template string must not exceed 256 characters.<br />The template allows the following variables `.cluster.name`, `.machineSet.name` and `.random`.<br />The variable `.random` is required and is substituted with a random alphanumeric string, without vowels, of length 5. |  | MaxLength: 256 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### MachineNamingStrategy

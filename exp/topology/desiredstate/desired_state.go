@@ -1003,6 +1003,11 @@ func (g *generator) computeMachineDeployment(ctx context.Context, s *scope.Scope
 		taints = machineDeploymentTopology.Taints
 	}
 
+	machineNaming := machineDeploymentClass.MachineNaming
+	if machineDeploymentTopology.MachineNaming.Template != "" {
+		machineNaming = machineDeploymentTopology.MachineNaming
+	}
+
 	// Compute the MachineDeployment object.
 	desiredBootstrapTemplateRef := contract.ObjToContractVersionedObjectReference(desiredMachineDeployment.BootstrapTemplate)
 	desiredInfraMachineTemplateRef := contract.ObjToContractVersionedObjectReference(desiredMachineDeployment.InfrastructureMachineTemplate)
@@ -1023,8 +1028,9 @@ func (g *generator) computeMachineDeployment(ctx context.Context, s *scope.Scope
 			Namespace: s.Current.Cluster.Namespace,
 		},
 		Spec: clusterv1.MachineDeploymentSpec{
-			ClusterName: s.Current.Cluster.Name,
-			Rollout:     rollout,
+			ClusterName:   s.Current.Cluster.Name,
+			MachineNaming: machineNaming,
+			Rollout:       rollout,
 			Deletion: clusterv1.MachineDeploymentDeletionSpec{
 				Order: deletionOrder,
 			},

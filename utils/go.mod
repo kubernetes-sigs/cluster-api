@@ -9,7 +9,7 @@ require (
 	github.com/pkg/errors v0.9.1
 	k8s.io/apimachinery v0.38.0-beta.0
 	sigs.k8s.io/cluster-api/api v0.0.0-00010101000000-000000000000
-	sigs.k8s.io/controller-runtime v0.25.1-0.20261124111440-f193095be29e
+	sigs.k8s.io/controller-runtime v0.25.3
 )
 
 require (
@@ -53,6 +53,7 @@ require (
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	k8s.io/api v0.38.0-beta.0 // indirect
 	k8s.io/apiextensions-api v0.38.0-beta.0 // indirect
+	k8s.io/apiextensions-apiserver v0.37.0 // indirect
 	k8s.io/client-go v0.38.0-beta.0 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect

@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	utilfeature "k8s.io/component-base/featuregate/testing"
 	"k8s.io/utils/ptr"
@@ -2809,6 +2810,234 @@ func TestClusterTopologyValidationWithClient(t *testing.T) {
 				Build(),
 			classReconciled: true,
 			wantErr:         false,
+		},
+		{
+			name: "Accept a cluster that has a valid rollout strategy for machine deployment",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithMachineDeployment(clusterv1.MachineDeploymentTopology{
+							Class: "worker-class",
+							Name:  "md1",
+							Rollout: clusterv1.MachineDeploymentTopologyRolloutSpec{
+								Strategy: clusterv1.MachineDeploymentTopologyRolloutStrategy{
+									Type: clusterv1.RollingUpdateMachineDeploymentStrategyType,
+									RollingUpdate: clusterv1.MachineDeploymentTopologyRolloutStrategyRollingUpdate{
+										MaxUnavailable: new(intstr.FromInt32(0)),
+										MaxSurge:       new(intstr.FromInt32(1)),
+									},
+								},
+							},
+						}).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("worker-class").Build(),
+				).
+				Build(),
+			classReconciled: true,
+			wantErr:         false,
+		},
+		{
+			name: "Reject a cluster that has a negative rollout maxUnavailable for machine deployment",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithMachineDeployment(clusterv1.MachineDeploymentTopology{
+							Class: "worker-class",
+							Name:  "md1",
+							Rollout: clusterv1.MachineDeploymentTopologyRolloutSpec{
+								Strategy: clusterv1.MachineDeploymentTopologyRolloutStrategy{
+									Type: clusterv1.RollingUpdateMachineDeploymentStrategyType,
+									RollingUpdate: clusterv1.MachineDeploymentTopologyRolloutStrategyRollingUpdate{
+										MaxUnavailable: new(intstr.FromInt32(-1)),
+										MaxSurge:       new(intstr.FromInt32(1)),
+									},
+								},
+							},
+						}).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("worker-class").Build(),
+				).
+				Build(),
+			classReconciled: true,
+			wantErr:         true,
+		},
+		{
+			name: "Reject a cluster that has a negative percentage rollout maxSurge for machine deployment",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithMachineDeployment(clusterv1.MachineDeploymentTopology{
+							Class: "worker-class",
+							Name:  "md1",
+							Rollout: clusterv1.MachineDeploymentTopologyRolloutSpec{
+								Strategy: clusterv1.MachineDeploymentTopologyRolloutStrategy{
+									Type: clusterv1.RollingUpdateMachineDeploymentStrategyType,
+									RollingUpdate: clusterv1.MachineDeploymentTopologyRolloutStrategyRollingUpdate{
+										MaxUnavailable: new(intstr.FromInt32(0)),
+										MaxSurge:       new(intstr.FromString("-10%")),
+									},
+								},
+							},
+						}).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("worker-class").Build(),
+				).
+				Build(),
+			classReconciled: true,
+			wantErr:         true,
+		},
+		{
+			name: "Accept a cluster that has MHC override defined for machine deployment with zero remediation values",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithMachineDeployment(
+							builder.MachineDeploymentTopology("md1").
+								WithClass("worker-class").
+								WithMachineHealthCheck(clusterv1.MachineDeploymentTopologyHealthCheck{
+									Remediation: clusterv1.MachineDeploymentTopologyHealthCheckRemediation{
+										MaxInFlight: new(intstr.FromInt32(0)),
+										TriggerIf: clusterv1.MachineDeploymentTopologyHealthCheckRemediationTriggerIf{
+											UnhealthyLessThanOrEqualTo: new(intstr.FromInt32(0)),
+										},
+									},
+								}).
+								Build(),
+						).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("worker-class").Build(),
+				).
+				Build(),
+			classReconciled: true,
+			wantErr:         false,
+		},
+		{
+			name: "Reject a cluster that has MHC override defined for machine deployment with a negative remediation maxInFlight",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithMachineDeployment(
+							builder.MachineDeploymentTopology("md1").
+								WithClass("worker-class").
+								WithMachineHealthCheck(clusterv1.MachineDeploymentTopologyHealthCheck{
+									Remediation: clusterv1.MachineDeploymentTopologyHealthCheckRemediation{
+										MaxInFlight: new(intstr.FromInt32(-1)),
+									},
+								}).
+								Build(),
+						).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("worker-class").Build(),
+				).
+				Build(),
+			classReconciled: true,
+			wantErr:         true,
+		},
+		{
+			name: "Reject a cluster that has MHC override defined for machine deployment with a negative percentage unhealthyLessThanOrEqualTo",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithMachineDeployment(
+							builder.MachineDeploymentTopology("md1").
+								WithClass("worker-class").
+								WithMachineHealthCheck(clusterv1.MachineDeploymentTopologyHealthCheck{
+									Remediation: clusterv1.MachineDeploymentTopologyHealthCheckRemediation{
+										TriggerIf: clusterv1.MachineDeploymentTopologyHealthCheckRemediationTriggerIf{
+											UnhealthyLessThanOrEqualTo: new(intstr.FromString("-10%")),
+										},
+									},
+								}).
+								Build(),
+						).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithWorkerMachineDeploymentClasses(
+					*builder.MachineDeploymentClass("worker-class").Build(),
+				).
+				Build(),
+			classReconciled: true,
+			wantErr:         true,
+		},
+		{
+			name: "Accept a cluster that has MHC override defined for control plane with zero unhealthyLessThanOrEqualTo",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithControlPlaneMachineHealthCheck(clusterv1.ControlPlaneTopologyHealthCheck{
+							Remediation: clusterv1.ControlPlaneTopologyHealthCheckRemediation{
+								TriggerIf: clusterv1.ControlPlaneTopologyHealthCheckRemediationTriggerIf{
+									UnhealthyLessThanOrEqualTo: new(intstr.FromInt32(0)),
+								},
+							},
+						}).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithControlPlaneInfrastructureMachineTemplate(builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "cpinframachinetemplate").Build()).
+				Build(),
+			classReconciled: true,
+			wantErr:         false,
+		},
+		{
+			name: "Reject a cluster that has MHC override defined for control plane with a negative unhealthyLessThanOrEqualTo",
+			cluster: builder.Cluster(metav1.NamespaceDefault, "cluster1").
+				WithTopology(
+					builder.ClusterTopology().
+						WithClass("clusterclass").
+						WithVersion("v1.22.2").
+						WithControlPlaneReplicas(3).
+						WithControlPlaneMachineHealthCheck(clusterv1.ControlPlaneTopologyHealthCheck{
+							Remediation: clusterv1.ControlPlaneTopologyHealthCheckRemediation{
+								TriggerIf: clusterv1.ControlPlaneTopologyHealthCheckRemediationTriggerIf{
+									UnhealthyLessThanOrEqualTo: new(intstr.FromInt32(-1)),
+								},
+							},
+						}).
+						Build()).
+				Build(),
+			class: builder.ClusterClass(metav1.NamespaceDefault, "clusterclass").
+				WithControlPlaneInfrastructureMachineTemplate(builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "cpinframachinetemplate").Build()).
+				Build(),
+			classReconciled: true,
+			wantErr:         true,
 		},
 	}
 	for _, tt := range tests {

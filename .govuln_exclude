@@ -14,3 +14,7 @@ GO-2026-6610
 # Both affect the HTML parser in golang.org/x/net/html, which CAPI does not use.
 GO-2026-6860
 GO-2026-6866
+# GO-2026-6975 and GO-2026-6974 are fiexed in 1.47.0, but that requires go 1.26.0.
+# They affect W3C baggage and AttributeValueLengthLimit, which CAPI does not use.
+GO-2026-6975
+GO-2026-6974

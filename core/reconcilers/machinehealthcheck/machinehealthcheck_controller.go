@@ -508,14 +508,21 @@ func (r *Reconciler) patchUnhealthyTargets(ctx context.Context, logger logr.Logg
 			logger.Info("Machine has failed health check, but machine is paused so skipping remediation", "reason", condition.Reason, "message", condition.Message)
 		} else {
 			if m.Spec.Remediation.TemplateRef.IsDefined() {
-				// If external remediation request already exists,
-				// return early
+				// Note: Once an external remediation request exists for a Machine, take no further action on it
+				// (including patching its conditions or emitting events) until it is healthy again. Other
+				// unhealthy Machines are still processed.
 				if r.externalRemediationRequestExists(ctx, m, t.Machine.Name) {
-					return errList
+					continue
 				}
 
 				if err := r.createExternalRemediationRequest(ctx, logger, t, m); err != nil {
-					return append(errList, err)
+					// Note: The request exists but was not yet in the cache; handled as above.
+					if apierrors.IsAlreadyExists(err) {
+						continue
+					}
+					// Note: The Machine is still patched so that the ExternallyRemediated failure reason and
+					// HealthCheckSucceeded=False are surfaced, and other unhealthy Machines are still processed.
+					errList = append(errList, err)
 				}
 			} else if t.Machine.DeletionTimestamp.IsZero() { // Only setting the OwnerRemediated conditions when machine is not already in deletion.
 				logger.Info("Machine has failed health check, marking for remediation", "reason", condition.Reason, "message", condition.Message)
@@ -612,6 +619,11 @@ func (r *Reconciler) createExternalRemediationRequest(ctx context.Context, logge
 	logger.Info("Machine has failed health check, creating an external remediation request", "remediation request name", to.GetName(), "reason", condition.Reason, "message", condition.Message)
 	// Create the external clone.
 	if err := r.Client.Create(ctx, to); err != nil {
+		// Note: The request already exists but was not yet visible in the cache, so this is not a failure
+		// and no condition is set.
+		if apierrors.IsAlreadyExists(err) {
+			return err
+		}
 		v1beta1conditions.MarkFalse(m, clusterv1.ExternalRemediationRequestAvailableV1Beta1Condition, clusterv1.ExternalRemediationRequestCreationFailedV1Beta1Reason, clusterv1.ConditionSeverityError, "%s", err.Error())
 
 		conditions.Set(t.Machine, metav1.Condition{

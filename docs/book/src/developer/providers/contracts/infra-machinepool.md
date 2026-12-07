@@ -49,6 +49,7 @@ in order to address very specific needs).
 | [InfraMachinePool: pausing]                                          | No        |                                      |
 | [InfraMachinePool: conditions]                                       | No        |                                      |
 | [InfraMachinePool: replicas]                                         | Yes       |                                      |
+| [InfraMachinePool: rollouts]                                         | No        |                                      |
 | [InfraMachinePool: terminal failures]                                | No        |                                      |
 | [InfraMachinePoolTemplate, InfraMachineTemplatePoolList resource definition] | No | Mandatory for ClusterClasses support |
 | [InfraMachinePoolTemplate: support for SSA dry run]                  | No        | Mandatory for ClusterClasses support |
@@ -530,6 +531,7 @@ The clusterctl command is designed to work with all the providers compliant with
 [InfraMachinePool: pausing]: #inframachinepool-pausing
 [InfraMachinePool: conditions]: #inframachinepool-conditions
 [InfraMachinePool: replicas]: #inframachinepool-replicas
+[InfraMachinePool: rollouts]: #inframachinepool-rollouts
 [InfraMachinePool: terminal failures]: #inframachinepool-terminal-failures
 [InfraMachinePoolTemplate, InfraMachineTemplatePoolList resource definition]: #inframachinepooltemplate-inframachinetemplatepoollist-resource-definition
 [InfraMachinePoolTemplate: support for SSA dry run]: #inframachinepooltemplate-support-for-ssa-dry-run

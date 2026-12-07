@@ -2818,13 +2818,17 @@ func Test_RollingUpdateSequences(t *testing.T) {
 			},
 			desiredMachineNames:      []string{"m3", "m4", "m5"},
 			maxSurgeBreachToleration: maxSurgeToleration(), // after scale down it is expected to temporarily have more machine than expected
-			overrideCanUpdateMachineSetInPlaceFunc: func(i int) func(_ context.Context, oldMS, _ *clusterv1.MachineSet) (canUpdateMachineSetResult, error) {
-				return func(_ context.Context, oldMS, _ *clusterv1.MachineSet) (canUpdateMachineSetResult, error) {
+			overrideCanUpdateMachineSetInPlaceFunc: func(_ int) func(_ context.Context, oldMS, _ *clusterv1.MachineSet) (canUpdateMachineSetResult, error) {
+				return func(ctx context.Context, oldMS, _ *clusterv1.MachineSet) (canUpdateMachineSetResult, error) {
 					switch oldMS.Name {
 					case "ms1":
 						return canUpdateMachineSetResult{canUpdateMachineSet: true, affectsAvailability: true}, nil
 					case "ms2":
-						if i < 10 {
+						// Note: Intentionally ms2 is unblocked based on the number of ms1 reconciles after the first md reconcile (the one
+						// scaling down ms1) instead of the iteration number, so ms1 is guaranteed to be reconciled and to delete the
+						// machines exceeding its spec.replicas before the decision for ms2 lands, no matter the random reconcile order.
+						// Otherwise ms1 could move those machines instead of deleting them.
+						if reconcileCount(ctx, "ms1") < 10 {
 							return canUpdateMachineSetResult{retryAfter: time.Now().Add(2 * time.Second), retryAfterFromExtension: true}, nil
 						}
 						return canUpdateMachineSetResult{canUpdateMachineSet: true, affectsAvailability: true}, nil
@@ -2895,6 +2899,11 @@ func runRollingUpdateTestCase(ctx context.Context, t *testing.T, tt rollingUpdat
 	t.Helper()
 	g := NewWithT(t)
 
+	// Track how many times each task (md and MachineSets) has been reconciled since the first md reconcile, so test cases
+	// can base their decisions on it, see reconcileCount.
+	reconcileCounts := map[string]int{}
+	ctx = context.WithValue(ctx, reconcileCountsContextKey{}, reconcileCounts)
+
 	rng := rand.New(rand.NewSource(tt.seed)) //nolint:gosec // it is ok to use a weak randomizer here
 	fLogger := newFileLogger(t, tt.name, fmt.Sprintf("testdata/rollingupdate/%s", tt.logAndGoldenFileName))
 	// uncomment this line to automatically generate/update golden files: fLogger.writeGoldenFile = true
@@ -2934,6 +2943,11 @@ func runRollingUpdateTestCase(ctx context.Context, t *testing.T, tt rollingUpdat
 		}
 		for _, taskID := range taskOrder {
 			task := taskList[taskID]
+			// Note: MachineSet reconciles happening before the first md reconcile are not counted, because they cannot
+			// act on any scale intent from the rollout planner yet.
+			if task == "md" || reconcileCounts["md"] > 0 {
+				reconcileCounts[task]++
+			}
 			if task == "md" {
 				// Running a small subset of MD reconcile (the rollout logic and a bit of setReplicas)
 				p := newRolloutPlanner(nil, nil, nil)
@@ -3075,6 +3089,15 @@ func runRollingUpdateTestCase(ctx context.Context, t *testing.T, tt rollingUpdat
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(currentLog).To(Equal(goldenLog), "current test case log and golden test case log are different\n%s", cmp.Diff(currentLog, goldenLog))
 	}
+}
+
+type reconcileCountsContextKey struct{}
+
+// reconcileCount returns how many times the given task ("md" or a MachineSet name) has been reconciled in the running
+// test case, counting from the first md reconcile.
+func reconcileCount(ctx context.Context, task string) int {
+	reconcileCounts, _ := ctx.Value(reconcileCountsContextKey{}).(map[string]int)
+	return reconcileCounts[task]
 }
 
 func oldMSCanAlwaysUpdateInPlace(_ int) func(_ context.Context, _, _ *clusterv1.MachineSet) (canUpdateMachineSetResult, error) {

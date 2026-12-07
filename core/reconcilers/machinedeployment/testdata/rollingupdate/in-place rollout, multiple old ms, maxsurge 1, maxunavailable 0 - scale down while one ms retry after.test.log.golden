@@ -150,6 +150,20 @@
     ms3: 0/0 replicas, 0 available, 0 upToDate ()
 [MD controller] Reconcile md
     md: 4/3 replicas, 4 available, 0 upToDate
+    ms1: 1/1 replicas, 1 available, 0 upToDate (m3)
+      - Rollout blocked, waiting for canUpdateMachineSet decision (retry after 2s)
+    ms2: 3/3 replicas, 3 available, 0 upToDate (m4,m5,m6)
+      - Rollout blocked, waiting for canUpdateMachineSet decision (retry after 2s)
+    ms3: 0/0 replicas, 0 available, 0 upToDate ()
+      - Rollout blocked, waiting for canUpdateMachineSet decision (retry after 2s)
+[MS controller] Reconcile ms1
+    ms1: 1/1 replicas, 1 available, 0 upToDate (m3)
+[MS controller] Reconcile ms2
+    ms2: 3/3 replicas, 3 available, 0 upToDate (m4,m5,m6)
+[MS controller] Reconcile ms3
+    ms3: 0/0 replicas, 0 available, 0 upToDate ()
+[MD controller] Reconcile md
+    md: 4/3 replicas, 4 available, 0 upToDate
     ms1: from 1/1 to 1/0 replicas, 1 available, 0 upToDate (m3)
       - Scaled down old MachineSet ms1 from 1 to 0 replicas (-1)
         - Reason: should scale down by moving Machines to MachineSet ms3 (affects availability), 4 available replicas > 3 minimum available replicas

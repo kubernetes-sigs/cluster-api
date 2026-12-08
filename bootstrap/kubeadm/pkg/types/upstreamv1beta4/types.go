@@ -147,7 +147,7 @@ type ClusterConfiguration struct {
 	ClusterName string `json:"clusterName,omitempty"`
 
 	// EncryptionAlgorithm holds the type of asymmetric encryption algorithm used for keys and certificates.
-	// Can be one of "RSA-2048" (default), "RSA-3072", "RSA-4096", "ECDSA-P256" or "ECDSA-P384" .
+	// Can be one of "RSA-2048" (default), "RSA-3072", "RSA-4096", "ECDSA-P256", "ECDSA-P384", "ML-DSA-44", "ML-DSA-65" or "ML-DSA-87".
 	// +optional
 	EncryptionAlgorithm EncryptionAlgorithmType `json:"encryptionAlgorithm,omitempty"`
 
@@ -541,6 +541,12 @@ const (
 	EncryptionAlgorithmECDSAP256 EncryptionAlgorithmType = "ECDSA-P256"
 	// EncryptionAlgorithmECDSAP384 defines the ECDSA encryption algorithm type with curve P384.
 	EncryptionAlgorithmECDSAP384 EncryptionAlgorithmType = "ECDSA-P384"
+	// EncryptionAlgorithmMLDSA44 defines the ML-DSA-44 encryption algorithm variant.
+	EncryptionAlgorithmMLDSA44 EncryptionAlgorithmType = "ML-DSA-44"
+	// EncryptionAlgorithmMLDSA65 defines the ML-DSA-65 encryption algorithm variant.
+	EncryptionAlgorithmMLDSA65 EncryptionAlgorithmType = "ML-DSA-65"
+	// EncryptionAlgorithmMLDSA87 defines the ML-DSA-87 encryption algorithm variant.
+	EncryptionAlgorithmMLDSA87 EncryptionAlgorithmType = "ML-DSA-87"
 	// EncryptionAlgorithmRSA2048 defines the RSA encryption algorithm type with key size 2048 bits.
 	EncryptionAlgorithmRSA2048 EncryptionAlgorithmType = "RSA-2048"
 	// EncryptionAlgorithmRSA3072 defines the RSA encryption algorithm type with key size 3072 bits.

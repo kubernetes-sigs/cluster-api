@@ -635,8 +635,9 @@ spec:
                           encryptionAlgorithm:
                             description: |-
                               encryptionAlgorithm holds the type of asymmetric encryption algorithm used for keys and certificates.
-                              Can be one of "RSA-2048", "RSA-3072", "RSA-4096", "ECDSA-P256" or "ECDSA-P384".
+                              Can be one of "RSA-2048", "RSA-3072", "RSA-4096", "ECDSA-P256", "ECDSA-P384", "ML-DSA-44", "ML-DSA-65" or "ML-DSA-87".
                               For Kubernetes 1.34 or above, "ECDSA-P384" is supported.
+                              For Kubernetes 1.38 or above, "ML-DSA-44", "ML-DSA-65" and "ML-DSA-87" are supported.
                               If not specified, Cluster API will use RSA-2048 as default.
                               When this field is modified every certificate generated afterward will use the new
                               encryptionAlgorithm. Existing CA certificates and service account keys are not rotated.
@@ -644,6 +645,9 @@ spec:
                             enum:
                             - ECDSA-P256
                             - ECDSA-P384
+                            - ML-DSA-44
+                            - ML-DSA-65
+                            - ML-DSA-87
                             - RSA-2048
                             - RSA-3072
                             - RSA-4096
@@ -2984,8 +2988,9 @@ spec:
                           encryptionAlgorithm:
                             description: |-
                               encryptionAlgorithm holds the type of asymmetric encryption algorithm used for keys and certificates.
-                              Can be one of "RSA-2048", "RSA-3072", "RSA-4096", "ECDSA-P256" or "ECDSA-P384".
+                              Can be one of "RSA-2048", "RSA-3072", "RSA-4096", "ECDSA-P256", "ECDSA-P384", "ML-DSA-44", "ML-DSA-65" or "ML-DSA-87".
                               For Kubernetes 1.34 or above, "ECDSA-P384" is supported.
+                              For Kubernetes 1.38 or above, "ML-DSA-44", "ML-DSA-65" and "ML-DSA-87" are supported.
                               If not specified, Cluster API will use RSA-2048 as default.
                               When this field is modified every certificate generated afterward will use the new
                               encryptionAlgorithm. Existing CA certificates and service account keys are not rotated.
@@ -2993,6 +2998,9 @@ spec:
                             enum:
                             - ECDSA-P256
                             - ECDSA-P384
+                            - ML-DSA-44
+                            - ML-DSA-65
+                            - ML-DSA-87
                             - RSA-2048
                             - RSA-3072
                             - RSA-4096

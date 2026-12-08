@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+
+	bootstrapv1 "sigs.k8s.io/cluster-api/api/bootstrap/kubeadm/v1beta2"
 )
 
 type decodeTest struct {
@@ -140,6 +142,90 @@ func TestDecodeCertPEM(t *testing.T) {
 				return
 			}
 			g.Expect(err).ToNot(HaveOccurred())
+		})
+	}
+}
+
+func TestNewSigner(t *testing.T) {
+	tests := []struct {
+		name        string
+		algorithm   bootstrapv1.EncryptionAlgorithmType
+		expectError bool
+	}{
+		{
+			name:        "default algorithm (RSA-2048)",
+			algorithm:   "",
+			expectError: false,
+		},
+		{
+			name:        "RSA-2048",
+			algorithm:   bootstrapv1.EncryptionAlgorithmRSA2048,
+			expectError: false,
+		},
+		{
+			name:        "RSA-3072",
+			algorithm:   bootstrapv1.EncryptionAlgorithmRSA3072,
+			expectError: false,
+		},
+		{
+			name:        "RSA-4096",
+			algorithm:   bootstrapv1.EncryptionAlgorithmRSA4096,
+			expectError: false,
+		},
+		{
+			name:        "ECDSA-P256",
+			algorithm:   bootstrapv1.EncryptionAlgorithmECDSAP256,
+			expectError: false,
+		},
+		{
+			name:        "ECDSA-P384",
+			algorithm:   bootstrapv1.EncryptionAlgorithmECDSAP384,
+			expectError: false,
+		},
+		{
+			name:        "ML-DSA-44",
+			algorithm:   bootstrapv1.EncryptionAlgorithmMLDSA44,
+			expectError: false,
+		},
+		{
+			name:        "ML-DSA-65",
+			algorithm:   bootstrapv1.EncryptionAlgorithmMLDSA65,
+			expectError: false,
+		},
+		{
+			name:        "ML-DSA-87",
+			algorithm:   bootstrapv1.EncryptionAlgorithmMLDSA87,
+			expectError: false,
+		},
+		{
+			name:        "unknown algorithm",
+			algorithm:   bootstrapv1.EncryptionAlgorithmType("UNKNOWN"),
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			signer, err := NewSigner(tt.algorithm)
+			if tt.expectError {
+				g.Expect(err).To(HaveOccurred())
+				return
+			}
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(signer).ToNot(BeNil())
+
+			encodedKey, err := EncodePrivateKeyPEMFromSigner(signer)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(encodedKey).ToNot(BeEmpty())
+
+			decodedSigner, err := DecodePrivateKeyPEM(encodedKey)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(decodedSigner).ToNot(BeNil())
+
+			encodedPubKey, err := EncodePublicKeyPEMFromSigner(signer.Public())
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(encodedPubKey).ToNot(BeEmpty())
 		})
 	}
 }

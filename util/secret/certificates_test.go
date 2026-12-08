@@ -115,3 +115,67 @@ func TestNewCertificatesForInitialControlPlaneCASerialNumber(t *testing.T) {
 		serialNumbers[decodedCert.SerialNumber.String()] = true
 	}
 }
+
+func TestNewCertificatesForInitialControlPlaneEncryptionAlgorithm(t *testing.T) {
+	tests := []struct {
+		name      string
+		algorithm bootstrapv1.EncryptionAlgorithmType
+	}{
+		{
+			name:      "default (RSA-2048)",
+			algorithm: "",
+		},
+		{
+			name:      "RSA-2048",
+			algorithm: bootstrapv1.EncryptionAlgorithmRSA2048,
+		},
+		{
+			name:      "RSA-3072",
+			algorithm: bootstrapv1.EncryptionAlgorithmRSA3072,
+		},
+		{
+			name:      "RSA-4096",
+			algorithm: bootstrapv1.EncryptionAlgorithmRSA4096,
+		},
+		{
+			name:      "ECDSA-P256",
+			algorithm: bootstrapv1.EncryptionAlgorithmECDSAP256,
+		},
+		{
+			name:      "ECDSA-P384",
+			algorithm: bootstrapv1.EncryptionAlgorithmECDSAP384,
+		},
+		{
+			name:      "ML-DSA-44",
+			algorithm: bootstrapv1.EncryptionAlgorithmMLDSA44,
+		},
+		{
+			name:      "ML-DSA-65",
+			algorithm: bootstrapv1.EncryptionAlgorithmMLDSA65,
+		},
+		{
+			name:      "ML-DSA-87",
+			algorithm: bootstrapv1.EncryptionAlgorithmMLDSA87,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			clusterCerts := secret.NewCertificatesForInitialControlPlane(&bootstrapv1.ClusterConfiguration{
+				EncryptionAlgorithm: test.algorithm,
+			})
+			g.Expect(clusterCerts.Generate()).To(Succeed())
+
+			for _, cert := range clusterCerts {
+				g.Expect(cert.KeyPair).NotTo(BeNil())
+				g.Expect(cert.KeyPair.Cert).NotTo(BeNil())
+				g.Expect(cert.KeyPair.Key).NotTo(BeNil())
+
+				decodedKey, err := certs.DecodePrivateKeyPEM(cert.KeyPair.Key)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(decodedKey).ToNot(BeNil())
+			}
+		})
+	}
+}

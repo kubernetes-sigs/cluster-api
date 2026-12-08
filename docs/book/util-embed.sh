@@ -19,6 +19,5 @@ set -o nounset
 set -o pipefail
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
-EMBED=${REPO_ROOT}/hack/tools/bin/mdbook-embed
-make "${EMBED}" GOPROXY="${GOPROXY:-"https://proxy.golang.org"}" &>/dev/null
+EMBED=${REPO_ROOT}/_output/tools/mdbook-embed
 ${EMBED} "$@"

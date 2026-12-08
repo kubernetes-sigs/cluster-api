@@ -19,6 +19,5 @@ set -o nounset
 set -o pipefail
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
-TABULATE=${REPO_ROOT}/hack/tools/bin/mdbook-tabulate
-make "${TABULATE}" GOPROXY="${GOPROXY:-"https://proxy.golang.org"}" &>/dev/null
+TABULATE=${REPO_ROOT}/_output/tools/mdbook-tabulate
 ${TABULATE} "$@"

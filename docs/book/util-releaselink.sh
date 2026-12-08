@@ -19,6 +19,5 @@ set -o nounset
 set -o pipefail
 
 REPO_ROOT=$(git rev-parse --show-toplevel)
-RELEASELINK=${REPO_ROOT}/hack/tools/bin/mdbook-releaselink
-make "${RELEASELINK}" GOPROXY="${GOPROXY:-"https://proxy.golang.org"}" &>/dev/null
+RELEASELINK=${REPO_ROOT}/_output/tools/mdbook-releaselink
 ${RELEASELINK} "$@"

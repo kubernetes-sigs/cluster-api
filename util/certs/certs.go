@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -126,6 +127,12 @@ func NewSigner(keyEncryptionAlgorithm bootstrapv1.EncryptionAlgorithmType) (cryp
 		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	case bootstrapv1.EncryptionAlgorithmECDSAP384:
 		return ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case bootstrapv1.EncryptionAlgorithmMLDSA44:
+		return mldsa.GenerateKey(mldsa.MLDSA44())
+	case bootstrapv1.EncryptionAlgorithmMLDSA65:
+		return mldsa.GenerateKey(mldsa.MLDSA65())
+	case bootstrapv1.EncryptionAlgorithmMLDSA87:
+		return mldsa.GenerateKey(mldsa.MLDSA87())
 	}
 	rsaKeySize := rsaKeySizeFromAlgorithmType(keyEncryptionAlgorithm)
 	if rsaKeySize == 0 {
@@ -134,7 +141,7 @@ func NewSigner(keyEncryptionAlgorithm bootstrapv1.EncryptionAlgorithmType) (cryp
 	return rsa.GenerateKey(rand.Reader, rsaKeySize)
 }
 
-// EncodePrivateKeyPEMFromSigner converts a known private key type of RSA or ECDSA to
+// EncodePrivateKeyPEMFromSigner converts a known private key type of RSA, ECDSA or ML-DSA to
 // a PEM encoded block or returns an error.
 func EncodePrivateKeyPEMFromSigner(key crypto.PrivateKey) ([]byte, error) {
 	switch t := key.(type) {
@@ -152,6 +159,16 @@ func EncodePrivateKeyPEMFromSigner(key crypto.PrivateKey) ([]byte, error) {
 		block := &pem.Block{
 			Type:  "RSA PRIVATE KEY",
 			Bytes: x509.MarshalPKCS1PrivateKey(t),
+		}
+		return pem.EncodeToMemory(block), nil
+	case *mldsa.PrivateKey:
+		derBytes, err := x509.MarshalPKCS8PrivateKey(t)
+		if err != nil {
+			return nil, err
+		}
+		block := &pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: derBytes,
 		}
 		return pem.EncodeToMemory(block), nil
 	default:

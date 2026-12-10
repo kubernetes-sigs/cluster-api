@@ -349,7 +349,7 @@ licenses dependencies and other artifacts use. For go dependencies only dependen
 
 This project follows the [Kubernetes API conventions](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md).
 We enforce the API conventions via [kube-api-linter](https://github.com/kubernetes-sigs/kube-api-linter).
-The corresponding configuration field can be found [here](https://github.com/kubernetes-sigs/cluster-api/blob/main/.golangci-kal.yml).
+The corresponding configuration field can be found [here](https://github.com/kubernetes-sigs/cluster-api/blob/release-1.14/.golangci-kal.yml).
 
 Minor additions to the conventions are listed below.
 

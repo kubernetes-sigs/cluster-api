@@ -46,7 +46,7 @@ users:{{ range . }}
     primary_group: {{ .PrimaryGroup }}
     {{- end -}}
     {{- if .Sudo }}
-    sudo: {{ .Sudo }}
+    sudo: {{ printf "%q" .Sudo }}
     {{- end -}}
     {{- if .SSHAuthorizedKeys }}
     ssh_authorized_keys:{{ range .SSHAuthorizedKeys }}

@@ -54,6 +54,9 @@ func SetupSpecNamespace(ctx context.Context, specName string, clusterProxy Clust
 	return namespace, cancelWatches
 }
 
+// eventsPerFile is the max number of Events dumped to a single file, because a cluster can have thousands of small Events.
+const eventsPerFile = 100
+
 // DumpAllResourcesAndLogs dumps all the resources in the spec namespace and the workload cluster.
 func DumpAllResourcesAndLogs(ctx context.Context, clusterProxy ClusterProxy, clusterctlConfigPath, artifactFolder string, namespace *corev1.Namespace, cluster *clusterv1.Cluster) {
 	byf("Dumping logs from the %q workload cluster", cluster.Name)
@@ -72,9 +75,28 @@ func DumpAllResourcesAndLogs(ctx context.Context, clusterProxy ClusterProxy, clu
 		LogPath:              filepath.Join(artifactFolder, "clusters", clusterProxy.GetName(), "resources"),
 	})
 
-	// If the cluster still exists, dump pods and nodes of the workload cluster.
+	// Dump the events of the spec namespace as resources too: WatchNamespaceEvents only streams them to events.log, and
+	// this is the only copy in the same format as the other resources.
+	// Note: Events are garbage collected by the API server (1h TTL by default), so this is a best effort snapshot;
+	// events.log is the source for what happened earlier in the spec.
+	DumpResourcesForCluster(ctx, DumpResourcesForClusterInput{
+		Lister:  clusterProxy.GetClient(),
+		LogPath: filepath.Join(artifactFolder, "clusters", clusterProxy.GetName(), "resources"),
+		Resources: []DumpNamespaceAndGVK{
+			{
+				GVK: schema.GroupVersionKind{
+					Version: corev1.SchemeGroupVersion.Version,
+					Kind:    "Event",
+				},
+				Namespace:      namespace.Name,
+				ObjectsPerFile: eventsPerFile,
+			},
+		},
+	})
+
+	// If the cluster still exists, dump pods, nodes and events of the workload cluster.
 	if err := clusterProxy.GetClient().Get(ctx, client.ObjectKeyFromObject(cluster), &clusterv1.Cluster{}); err == nil {
-		byf("Dumping Pods and Nodes of Cluster %s", klog.KObj(cluster))
+		byf("Dumping Pods, Nodes and Events of Cluster %s", klog.KObj(cluster))
 		DumpResourcesForCluster(ctx, DumpResourcesForClusterInput{
 			Lister:  clusterProxy.GetWorkloadCluster(ctx, cluster.Namespace, cluster.Name).GetClient(),
 			LogPath: filepath.Join(artifactFolder, "clusters", cluster.Name, "resources"),
@@ -90,6 +112,14 @@ func DumpAllResourcesAndLogs(ctx context.Context, clusterProxy ClusterProxy, clu
 						Version: corev1.SchemeGroupVersion.Version,
 						Kind:    "Node",
 					},
+				},
+				{
+					// Note: Namespace is empty to dump the events of all the namespaces, e.g. kube-system.
+					GVK: schema.GroupVersionKind{
+						Version: corev1.SchemeGroupVersion.Version,
+						Kind:    "Event",
+					},
+					ObjectsPerFile: eventsPerFile,
 				},
 			},
 		})

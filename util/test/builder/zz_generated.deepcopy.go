@@ -593,6 +593,7 @@ func (in *MachineDeploymentClassBuilder) DeepCopyInto(out *MachineDeploymentClas
 		*out = new(v1beta2.MachineDeploymentClassNamingSpec)
 		**out = **in
 	}
+	out.machineNaming = in.machineNaming
 	if in.taints != nil {
 		in, out := &in.taints, &out.taints
 		*out = make([]v1beta2.MachineTaint, len(*in))
@@ -626,6 +627,7 @@ func (in *MachineDeploymentTopologyBuilder) DeepCopyInto(out *MachineDeploymentT
 		**out = **in
 	}
 	in.mhc.DeepCopyInto(&out.mhc)
+	out.machineNaming = in.machineNaming
 	if in.variables != nil {
 		in, out := &in.variables, &out.variables
 		*out = make([]v1beta2.ClusterVariable, len(*in))

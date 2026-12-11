@@ -321,6 +321,13 @@ type MachineDeploymentClass struct {
 	// +optional
 	NamingStrategy *MachineDeploymentClassNamingStrategy `json:"namingStrategy,omitempty"`
 
+	// machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment.
+	// If not defined, Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`.
+	// This value can be overridden while defining a Cluster topology using this MachineDeploymentClass.
+	// Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
+	// +optional
+	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty,omitzero"`
+
 	// nodeDrainTimeout is the total amount of time that the controller will spend on draining a node.
 	// The default value is 0, meaning that the node can be drained without any time limitations.
 	// NOTE: NodeDrainTimeout is different from `kubectl drain --timeout`
@@ -420,6 +427,22 @@ type MachineDeploymentClassNamingStrategy struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=1024
 	Template *string `json:"template,omitempty"`
+}
+
+// MachineNamingSpec allows changing the naming pattern used when creating Machines.
+// Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
+// +kubebuilder:validation:MinProperties=1
+type MachineNamingSpec struct {
+	// template defines the template to use for generating the names of the Machine objects.
+	// If not defined, it will fallback to `{{ .machineSet.name }}-{{ .random }}`.
+	// If the generated name string exceeds 63 characters, it will be trimmed to 58 characters and concatenated with a random suffix of length 5.
+	// Length of the template string must not exceed 256 characters.
+	// The template allows the following variables `.cluster.name`, `.machineSet.name` and `.random`.
+	// The variable `.random` is required and is substituted with a random alphanumeric string, without vowels, of length 5.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Template string `json:"template,omitempty"`
 }
 
 // MachineHealthCheckClass defines a MachineHealthCheck for a group of Machines.

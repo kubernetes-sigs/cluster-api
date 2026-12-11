@@ -17,12 +17,14 @@ limitations under the License.
 package framework
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -167,6 +169,11 @@ func DumpAllResources(ctx context.Context, input DumpAllResourcesInput) {
 type DumpNamespaceAndGVK struct {
 	GVK       schema.GroupVersionKind
 	Namespace string
+
+	// ObjectsPerFile, if greater than zero, is the max number of objects of the same namespace written to a single
+	// multi-document yaml file; by default each object is written to its own file.
+	// Note: This keeps the number of files manageable for kinds with a lot of small objects, e.g. Events.
+	ObjectsPerFile int
 }
 
 // DumpResourcesForClusterInput is the input for DumpResourcesForCluster.
@@ -216,8 +223,40 @@ func DumpResourcesForCluster(ctx context.Context, input DumpResourcesForClusterI
 			fmt.Printf("Failed to list %s: %v\n", resource.GVK.Kind, listErr)
 			continue
 		}
+		if resource.ObjectsPerFile > 0 {
+			dumpObjectsInChunks(resourceList.Items, resource.ObjectsPerFile, input.LogPath)
+			continue
+		}
 		for i := range resourceList.Items {
 			dumpObject(&resourceList.Items[i], input.LogPath)
+		}
+	}
+}
+
+// dumpObjectsInChunks writes objects of the same kind to multi-document yaml files with at most objectsPerFile objects
+// each, named <logPath>/<namespace>/<kind>/<kind>-<NNN>.yaml; the chunk numbering restarts for each namespace.
+func dumpObjectsInChunks(items []unstructured.Unstructured, objectsPerFile int, logPath string) {
+	itemsByNamespace := map[string][]unstructured.Unstructured{}
+	for _, item := range items {
+		itemsByNamespace[item.GetNamespace()] = append(itemsByNamespace[item.GetNamespace()], item)
+	}
+
+	for namespace, namespaceItems := range itemsByNamespace {
+		chunkNumber := 0
+		for chunk := range slices.Chunk(namespaceItems, objectsPerFile) {
+			chunkNumber++
+
+			docs := make([][]byte, 0, len(chunk))
+			for _, item := range chunk {
+				itemYAML, err := yaml.Marshal(item.Object)
+				Expect(err).ToNot(HaveOccurred(), "Failed to marshal %s", item.GroupVersionKind().String())
+				docs = append(docs, itemYAML)
+			}
+
+			kind := chunk[0].GetKind()
+			resourceFilePath := filepath.Clean(path.Join(logPath, namespace, kind, fmt.Sprintf("%s-%03d.yaml", kind, chunkNumber)))
+			Expect(os.MkdirAll(filepath.Dir(resourceFilePath), 0750)).To(Succeed(), "Failed to create folder %s", filepath.Dir(resourceFilePath))
+			Expect(os.WriteFile(resourceFilePath, bytes.Join(docs, []byte("---\n")), 0600)).To(Succeed(), "Failed to write %s", resourceFilePath)
 		}
 	}
 }

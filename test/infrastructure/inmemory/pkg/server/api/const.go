@@ -76,8 +76,13 @@ var (
 				Namespaced:   false,
 				Kind:         "Node",
 				Verbs: []string{
+					"create",
+					"delete",
+					"deletecollection",
 					"get",
 					"list",
+					"patch",
+					"update",
 					"watch",
 				},
 				ShortNames: []string{

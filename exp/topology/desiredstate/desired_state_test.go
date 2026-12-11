@@ -1979,6 +1979,7 @@ func TestComputeMachineDeployment(t *testing.T) {
 		},
 		Class:          "linux-worker",
 		Name:           "big-pool-of-machines",
+		MachineNaming:  clusterv1.MachineNamingSpec{Template: "{{ .cluster.name }}-topology-{{ .random }}"},
 		Replicas:       &replicas,
 		FailureDomain:  topologyFailureDomain,
 		ReadinessGates: readinessGates,
@@ -1995,7 +1996,6 @@ func TestComputeMachineDeployment(t *testing.T) {
 		},
 		Taints: taints,
 	}
-	mdTopology.MachineNaming = clusterv1.MachineNamingSpec{Template: "{{ .cluster.name }}-topology-{{ .random }}"}
 
 	t.Run("Generates the machine deployment and the referenced templates", func(t *testing.T) {
 		g := NewWithT(t)

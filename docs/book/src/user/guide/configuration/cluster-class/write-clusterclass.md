@@ -443,6 +443,49 @@ spec:
         template: "{{ .cluster.name }}-{{ .machineDeployment.topologyName }}-{{ .random }}"
 ```
 
+### Defining a Custom Naming Strategy for Machines in a MachineDeployment
+
+The `machineNaming` field configures the names of the Machine objects created by a MachineDeployment. Set a default in the `MachineDeploymentClass` in a ClusterClass. A Cluster can override that default for an individual MachineDeployment in its topology.
+
+Machine naming templates support the following variables:
+
+- `.cluster.name`: The name of the Cluster.
+- `.machineSet.name`: The name of the MachineSet created by the MachineDeployment.
+- `.random`: A random alphanumeric string, without vowels, of length 5. This variable is required.
+
+If `machineNaming` is not set in either the class or topology, Machines use the default template `{{ .machineSet.name }}-{{ .random }}`. The generated Machine name must be a valid DNS-1123 subdomain.
+
+Add `machineNaming` to the `MachineDeploymentClass` entry to set its default. This YAML fragment shows the relevant fields:
+
+```yaml
+spec:
+  workers:
+    machineDeployments:
+    - class: default-worker
+      machineNaming:
+        template: "{{ .cluster.name }}-{{ .random }}"
+```
+
+A Cluster can override the class default for one MachineDeployment:
+
+```yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: my-docker-cluster
+spec:
+  topology:
+    classRef:
+      name: docker-clusterclass-v0.1.0
+    version: v1.32.0
+    workers:
+      machineDeployments:
+      - class: default-worker
+        name: workers
+        machineNaming:
+          template: "{{ .cluster.name }}-workers-{{ .random }}"
+```
+
 ### Defining a Custom Naming Strategy for MachinePool Objects
 
 The naming strategy for MachinePools supports the following properties:

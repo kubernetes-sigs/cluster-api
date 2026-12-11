@@ -381,15 +381,6 @@ func (webhook *Cluster) validateTopology(ctx context.Context, oldCluster, newClu
 	return allWarnings, allErrs
 }
 
-func validateTopologyMachineNaming(topology clusterv1.Topology, fldPath *field.Path) field.ErrorList {
-	allErrs := make(field.ErrorList, 0, len(topology.Workers.MachineDeployments))
-	for _, md := range topology.Workers.MachineDeployments {
-		machineNamingPath := fldPath.Child("workers", "machineDeployments").Key(md.Name).Child("machineNaming")
-		allErrs = append(allErrs, validateMDMachineNaming(md.MachineNaming, machineNamingPath)...)
-	}
-	return allErrs
-}
-
 // validateTopologyVersion validates the versions defined in the topology, from
 // Cluster.spec.topology.version down to the MachineDeployments/MachinePools, independently of any
 // previous state of the Cluster. It is the entry point for version validation on create; on update
@@ -744,6 +735,15 @@ func validateTopologyRollout(topology clusterv1.Topology, fldPath *field.Path) f
 		allErrs = append(allErrs, validateRolloutStrategy(fldPath.Child("strategy"), md.Rollout.Strategy.RollingUpdate.MaxUnavailable, md.Rollout.Strategy.RollingUpdate.MaxSurge)...)
 	}
 
+	return allErrs
+}
+
+func validateTopologyMachineNaming(topology clusterv1.Topology, fldPath *field.Path) field.ErrorList {
+	allErrs := make(field.ErrorList, 0, len(topology.Workers.MachineDeployments))
+	for _, md := range topology.Workers.MachineDeployments {
+		machineNamingPath := fldPath.Child("workers", "machineDeployments").Key(md.Name).Child("machineNaming")
+		allErrs = append(allErrs, validateMDMachineNaming(md.MachineNaming, machineNamingPath)...)
+	}
 	return allErrs
 }
 

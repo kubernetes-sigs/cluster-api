@@ -434,6 +434,13 @@ func (h *apiServerHandler) apiV1Get(req *restful.Request, resp *restful.Response
 		return
 	}
 
+	// Note: Get returns the whole object on both the main and the status endpoint, the check is only about
+	// the status endpoint of a kind without a status.
+	if _, err := h.readOnlyField(req, *gvk); err != nil {
+		writeError(resp, err)
+		return
+	}
+
 	// Reads and returns the requested data.
 	obj := &unstructured.Unstructured{}
 	obj.SetAPIVersion(gvk.GroupVersion().String())
@@ -471,6 +478,13 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 		return
 	}
 
+	// Gets the field the request cannot change (spec for the status endpoint, status for the main endpoint).
+	readOnlyField, err := h.readOnlyField(req, *gvk)
+	if err != nil {
+		writeError(resp, err)
+		return
+	}
+
 	// Gets the obj from the request.
 	defer func() { _ = req.Request.Body.Close() }()
 	// TODO: should we really ignore this error?
@@ -492,6 +506,13 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 	obj := newObj.(client.Object)
 	// TODO: consider check vs enforce for namespace on the object - namespace on the request path
 	obj.SetNamespace(req.PathParameter("namespace"))
+	if readOnlyField != "" {
+		obj, err = restoreStoredField(ctx, inmemoryClient, h.manager.GetScheme(), *gvk, obj, readOnlyField)
+		if err != nil {
+			writeError(resp, err)
+			return
+		}
+	}
 	if err := inmemoryClient.Update(ctx, obj); err != nil {
 		writeError(resp, err)
 		return
@@ -522,10 +543,24 @@ func (h *apiServerHandler) apiV1Patch(req *restful.Request, resp *restful.Respon
 		return
 	}
 
+	// Gets the field the request cannot change (spec for the status endpoint, status for the main endpoint).
+	readOnlyField, err := h.readOnlyField(req, *gvk)
+	if err != nil {
+		writeError(resp, err)
+		return
+	}
+
 	// Gets the patch from the request
 	defer func() { _ = req.Request.Body.Close() }()
 	// TODO: should we really ignore this error?
 	patchData, _ := io.ReadAll(req.Request.Body)
+	if readOnlyField != "" {
+		patchData, err = removeFieldFromPatch(patchData, readOnlyField)
+		if err != nil {
+			writeError(resp, err)
+			return
+		}
+	}
 	patchType := types.PatchType(req.HeaderParameter("Content-Type"))
 	patch := client.RawPatch(patchType, patchData)
 

@@ -37,14 +37,17 @@ import (
 	pkgerrors "github.com/pkg/errors"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/discovery"
@@ -74,6 +77,8 @@ func init() {
 	_ = metav1.AddMetaToScheme(scheme)
 	_ = corev1.AddToScheme(scheme)
 	_ = rbacv1.AddToScheme(scheme)
+	_ = appsv1.AddToScheme(scheme)
+	_ = storagev1.AddToScheme(scheme)
 
 	ctrl.SetLogger(klog.Background())
 }
@@ -449,6 +454,24 @@ func TestAPI_errors(t *testing.T) {
 			wantMessageContain: "missing",
 		},
 		{
+			name:               "get of the status of a kind without status is not found",
+			method:             http.MethodGet,
+			path:               "/api/v1/namespaces/default/configmaps/foo/status",
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "ConfigMap does not have a status subresource",
+		},
+		{
+			name:               "patch of the status of a kind without status is not found",
+			method:             http.MethodPatch,
+			path:               "/api/v1/namespaces/default/configmaps/foo/status",
+			contentType:        string(types.MergePatchType),
+			body:               `{"data":{"foo":"bar"}}`,
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "ConfigMap does not have a status subresource",
+		},
+		{
 			name:        "create with a body that cannot be decoded is a bad request",
 			method:      http.MethodPost,
 			path:        "/api/v1/nodes",
@@ -492,6 +515,140 @@ func TestAPI_errors(t *testing.T) {
 			g.Expect(status.Code).To(BeEquivalentTo(tt.wantCode))
 			g.Expect(status.Reason).To(Equal(tt.wantReason))
 			g.Expect(status.Message).To(ContainSubstring(tt.wantMessageContain))
+		})
+	}
+}
+
+func TestAPI_statusSubresource(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	wcmux, restConfig := setupWorkloadClusterListener(g, getCustomPorts())
+	t.Cleanup(func() { _ = wcmux.Shutdown(ctx) })
+
+	c, err := getDirectClient(restConfig)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	stringValue := func(i int) any { return fmt.Sprintf("value-%d", i) }
+	// Note: The value is never zero because zero is omitted when serializing a status.
+	intValue := func(i int) any { return int64(i + 1) }
+
+	// Note: The test covers the four families of routes, cluster-scoped and namespaced resources of the core and of a named group.
+	tests := []struct {
+		name        string
+		gvk         schema.GroupVersionKind
+		namespace   string
+		specField   []string
+		statusField []string
+		value       func(i int) any
+	}{
+		{
+			name:        "core cluster-scoped resource",
+			gvk:         corev1.SchemeGroupVersion.WithKind("Node"),
+			specField:   []string{"spec", "providerID"},
+			statusField: []string{"status", "nodeInfo", "machineID"},
+			value:       stringValue,
+		},
+		{
+			name:        "core namespaced resource",
+			gvk:         corev1.SchemeGroupVersion.WithKind("Pod"),
+			namespace:   metav1.NamespaceDefault,
+			specField:   []string{"spec", "nodeName"},
+			statusField: []string{"status", "message"},
+			value:       stringValue,
+		},
+		{
+			name:        "group cluster-scoped resource",
+			gvk:         storagev1.SchemeGroupVersion.WithKind("VolumeAttachment"),
+			specField:   []string{"spec", "nodeName"},
+			statusField: []string{"status", "attachError", "message"},
+			value:       stringValue,
+		},
+		{
+			name:        "group namespaced resource",
+			gvk:         appsv1.SchemeGroupVersion.WithKind("Deployment"),
+			namespace:   metav1.NamespaceDefault,
+			specField:   []string{"spec", "replicas"},
+			statusField: []string{"status", "readyReplicas"},
+			value:       intValue,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			newObject := func() *unstructured.Unstructured {
+				obj := &unstructured.Unstructured{}
+				obj.SetGroupVersionKind(tt.gvk)
+				obj.SetName("foo")
+				obj.SetNamespace(tt.namespace)
+				return obj
+			}
+			getObject := func() *unstructured.Unstructured {
+				obj := newObject()
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+				return obj
+			}
+			setFields := func(obj *unstructured.Unstructured, i int) {
+				g.Expect(unstructured.SetNestedField(obj.Object, tt.value(i), tt.specField...)).To(Succeed())
+				g.Expect(unstructured.SetNestedField(obj.Object, tt.value(i), tt.statusField...)).To(Succeed())
+			}
+			patchWithFields := func(i int, labels map[string]any) client.Patch {
+				patch := map[string]any{}
+				g.Expect(unstructured.SetNestedField(patch, tt.value(i), tt.specField...)).To(Succeed())
+				g.Expect(unstructured.SetNestedField(patch, tt.value(i), tt.statusField...)).To(Succeed())
+				if labels != nil {
+					g.Expect(unstructured.SetNestedMap(patch, labels, "metadata", "labels")).To(Succeed())
+				}
+				patchData, err := json.Marshal(patch)
+				g.Expect(err).ToNot(HaveOccurred())
+				return client.RawPatch(types.MergePatchType, patchData)
+			}
+			expectFields := func(spec, status int) {
+				obj := getObject()
+				gotSpec, _, err := unstructured.NestedFieldNoCopy(obj.Object, tt.specField...)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(gotSpec).To(Equal(tt.value(spec)), "spec")
+				gotStatus, _, err := unstructured.NestedFieldNoCopy(obj.Object, tt.statusField...)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(gotStatus).To(Equal(tt.value(status)), "status")
+			}
+
+			// Create => both spec and status are stored, like a real API server does for Nodes.
+			obj := newObject()
+			setFields(obj, 0)
+			g.Expect(c.Create(ctx, obj)).To(Succeed())
+			expectFields(0, 0)
+
+			// Update on the main endpoint => the status in the request is ignored.
+			obj = getObject()
+			setFields(obj, 1)
+			g.Expect(c.Update(ctx, obj)).To(Succeed())
+			expectFields(1, 0)
+
+			// Update on the status endpoint => the spec in the request is ignored.
+			obj = getObject()
+			setFields(obj, 2)
+			g.Expect(c.Status().Update(ctx, obj)).To(Succeed())
+			expectFields(1, 2)
+
+			// Patch on the main endpoint => the status in the patch is ignored.
+			obj = getObject()
+			g.Expect(c.Patch(ctx, obj, patchWithFields(3, nil))).To(Succeed())
+			expectFields(3, 2)
+
+			// Patch on the status endpoint => the spec in the patch is ignored, the metadata can change.
+			obj = getObject()
+			g.Expect(c.Status().Patch(ctx, obj, patchWithFields(4, map[string]any{"foo": "bar"}))).To(Succeed())
+			expectFields(3, 4)
+			g.Expect(getObject().GetLabels()).To(HaveKeyWithValue("foo", "bar"))
+
+			// Get on the status endpoint => returns the whole object.
+			statusObj := newObject()
+			g.Expect(c.SubResource("status").Get(ctx, newObject(), statusObj)).To(Succeed())
+			g.Expect(statusObj.GetName()).To(Equal("foo"))
+			g.Expect(statusObj.Object).To(HaveKey("spec"))
 		})
 	}
 }

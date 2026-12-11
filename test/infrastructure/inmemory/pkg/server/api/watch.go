@@ -25,6 +25,7 @@ import (
 
 	"github.com/emicklei/go-restful/v3"
 	pkgerrors "github.com/pkg/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
@@ -164,8 +165,21 @@ func (h *apiServerHandler) watchForResource(req *restful.Request, resp *restful.
 		}
 		eventType := watch.Modified
 		// kube-apiserver emits all events as ADDED when no resourceVersion is given.
-		if obj.GetGeneration() == 1 || resourceVersion == "" {
+		if resourceVersion == "" {
 			eventType = watch.Added
+		} else {
+			creationResourceVersion, err := c.GetCreationResourceVersion(resourceGroup, gvk, client.ObjectKeyFromObject(&obj))
+			if apierrors.IsNotFound(err) {
+				// Note: The object has been deleted after listing, the watcher gets a Deleted event.
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			// Objects created after the given resourceVersion are ADDED, the ones created before are MODIFIED.
+			if creationResourceVersion > parsedResourceVersion {
+				eventType = watch.Added
+			}
 		}
 		initialEvents = append(initialEvents, Event{Type: eventType, Object: &obj})
 	}

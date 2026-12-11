@@ -23,8 +23,10 @@ import (
 	"time"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -319,6 +321,64 @@ func Test_cache_client(t *testing.T) {
 		})
 	})
 
+	t.Run("Get creation resourceVersion", func(t *testing.T) {
+		c := NewCache(scheme).(*cache)
+		c.AddResourceGroup("foo")
+		gvk := cloudv1.GroupVersion.WithKind(cloudv1.CloudMachineKind)
+
+		t.Run("fails if resourceGroup is empty", func(t *testing.T) {
+			g := NewWithT(t)
+
+			_, err := c.GetCreationResourceVersion("", gvk, types.NamespacedName{Name: "bar"})
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsBadRequest(err)).To(BeTrue())
+		})
+
+		t.Run("fails if resourceGroup doesn't exist", func(t *testing.T) {
+			g := NewWithT(t)
+
+			_, err := c.GetCreationResourceVersion("bar", gvk, types.NamespacedName{Name: "bar"})
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsBadRequest(err)).To(BeTrue())
+		})
+
+		t.Run("fails if the object doesn't exist", func(t *testing.T) {
+			g := NewWithT(t)
+
+			_, err := c.GetCreationResourceVersion("foo", gvk, types.NamespacedName{Name: "bar"})
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		})
+
+		t.Run("returns the resourceVersion of the creation, even after updates", func(t *testing.T) {
+			g := NewWithT(t)
+
+			obj := createMachine(t, c, "foo", "created")
+			createdAt, err := c.GetCreationResourceVersion("foo", gvk, types.NamespacedName{Name: "created"})
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(fmt.Sprintf("%d", createdAt)).To(Equal(obj.ResourceVersion))
+
+			obj.Labels = map[string]string{"foo": "bar"}
+			g.Expect(c.Update("foo", obj)).To(Succeed())
+			g.Expect(obj.ResourceVersion).ToNot(Equal(fmt.Sprintf("%d", createdAt)))
+
+			createdAfterUpdate, err := c.GetCreationResourceVersion("foo", gvk, types.NamespacedName{Name: "created"})
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(createdAfterUpdate).To(Equal(createdAt))
+		})
+
+		t.Run("forgets the object when it is deleted", func(t *testing.T) {
+			g := NewWithT(t)
+
+			obj := createMachine(t, c, "foo", "deleted")
+			g.Expect(c.Delete("foo", obj)).To(Succeed())
+
+			_, err := c.GetCreationResourceVersion("foo", gvk, types.NamespacedName{Name: "deleted"})
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		})
+	})
+
 	t.Run("list objects", func(t *testing.T) {
 		c := NewCache(scheme).(*cache)
 		c.AddResourceGroup("foo")
@@ -474,8 +534,7 @@ func Test_cache_client(t *testing.T) {
 			g.Expect(objBefore.GetResourceVersion()).ToNot(Equal(objUpdate.GetResourceVersion()), "Object version must be changed")
 			objBefore.SetResourceVersion(objUpdate.GetResourceVersion())
 			objBefore.Labels = objUpdate.Labels
-			g.Expect(objUpdate.GetGeneration()).To(Equal(objBefore.GetGeneration()+1), "Object Generation must increment")
-			objBefore.Generation = objUpdate.GetGeneration()
+			g.Expect(objUpdate.GetGeneration()).To(Equal(objBefore.GetGeneration()), "Object Generation must not change if the spec doesn't change")
 			g.Expect(objBefore).To(BeComparableTo(objUpdate), "everything else must be the same")
 
 			g.Expect(h.Events()).To(ContainElement("foo, CloudMachine=baz, Updated"))
@@ -494,6 +553,36 @@ func Test_cache_client(t *testing.T) {
 			err = c.Patch("foo", obj.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":"not-a-map"}}`)))
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(apierrors.IsInvalid(err)).To(BeTrue())
+		})
+
+		t.Run("update - generation changes only if the spec changes", func(t *testing.T) {
+			g := NewWithT(t)
+
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "generation"}}
+			g.Expect(c.Create("foo", node)).To(Succeed())
+			g.Expect(node.Generation).To(Equal(int64(1)))
+
+			// Metadata and status changes do not change the generation, but they change the resourceVersion.
+			resourceVersion := node.ResourceVersion
+			node.Labels = map[string]string{"foo": "bar"}
+			node.Status.Phase = corev1.NodeRunning
+			g.Expect(c.Update("foo", node)).To(Succeed())
+			g.Expect(node.Generation).To(Equal(int64(1)))
+			g.Expect(node.ResourceVersion).ToNot(Equal(resourceVersion))
+
+			// A spec change changes the generation.
+			node.Spec.ProviderID = "foo"
+			g.Expect(c.Update("foo", node)).To(Succeed())
+			g.Expect(node.Generation).To(Equal(int64(2)))
+
+			// Same when the object is patched as unstructured, as the API server does; the tracked object is typed.
+			patched := &unstructured.Unstructured{}
+			patched.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+			g.Expect(c.Get("foo", types.NamespacedName{Name: "generation"}, patched)).To(Succeed())
+			g.Expect(c.Patch("foo", patched, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"foo":"baz"}}}`)))).To(Succeed())
+			g.Expect(patched.GetGeneration()).To(Equal(int64(2)))
+			g.Expect(c.Patch("foo", patched, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"providerID":"bar"}}`)))).To(Succeed())
+			g.Expect(patched.GetGeneration()).To(Equal(int64(3)))
 		})
 
 		t.Run("update - UID is immutable", func(t *testing.T) {

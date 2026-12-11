@@ -947,6 +947,61 @@ func TestAPI_corev1_Watch(t *testing.T) {
 	g.Expect(receivedEvents).To(Equal(expectedEvents))
 }
 
+func TestAPI_corev1_Watch_InitialEvents(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	wcmux, restConfig := setupWorkloadClusterListener(g, getCustomPorts())
+	defer func() { _ = wcmux.Shutdown(ctx) }()
+
+	c, err := getDirectClient(restConfig)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	createNode := func(name string) *corev1.Node {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		g.Expect(c.Create(ctx, node)).To(Succeed())
+		return node
+	}
+	labelNode := func(node *corev1.Node) {
+		patch := client.MergeFrom(node.DeepCopy())
+		node.Labels = map[string]string{"foo": "bar"}
+		g.Expect(c.Patch(ctx, node, patch)).To(Succeed())
+	}
+
+	// The watch starts from the version of the last change that happened before it.
+	createdBefore := createNode("created-before")
+	resourceVersion := createdBefore.ResourceVersion
+
+	// Changes after the version: a change that doesn't touch the spec on an object created before it,
+	// and objects created after it, with and without changes.
+	labelNode(createdBefore)
+	createNode("created-after")
+	labelNode(createNode("created-and-changed-after"))
+
+	ctxWatch, cancelWatch := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelWatch()
+	nodeWatcher, err := c.Watch(ctxWatch, &corev1.NodeList{}, &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: resourceVersion}})
+	g.Expect(err).ToNot(HaveOccurred())
+	defer nodeWatcher.Stop()
+
+	// The initial events are followed by a bookmark.
+	initialEvents := map[string]watch.EventType{}
+	for event := range nodeWatcher.ResultChan() {
+		if event.Type == watch.Bookmark {
+			break
+		}
+		o, ok := event.Object.(client.Object)
+		g.Expect(ok).To(BeTrue())
+		initialEvents[o.GetName()] = event.Type
+	}
+
+	g.Expect(initialEvents).To(Equal(map[string]watch.EventType{
+		"created-before":            watch.Modified,
+		"created-after":             watch.Added,
+		"created-and-changed-after": watch.Added,
+	}))
+}
+
 func TestAPI_corev1_Watch_With_Cache(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

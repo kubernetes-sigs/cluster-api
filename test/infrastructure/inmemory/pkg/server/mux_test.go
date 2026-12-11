@@ -45,7 +45,9 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -250,6 +252,7 @@ func TestAPI_corev1_CRUD(t *testing.T) {
 	}
 	err = c.Create(ctx, n)
 	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(n.UID).ToNot(BeEmpty())
 
 	// list
 
@@ -311,6 +314,130 @@ func TestAPI_corev1_CRUD(t *testing.T) {
 
 	err = c.Delete(ctx, n)
 	g.Expect(err).ToNot(HaveOccurred())
+}
+
+func TestAPI_corev1_Discovery(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	wcmux, restConfig := setupWorkloadClusterListener(g, getCustomPorts())
+	defer func() { _ = wcmux.Shutdown(ctx) }()
+
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	resources, err := discoveryClient.ServerResourcesForGroupVersion("v1")
+	g.Expect(err).ToNot(HaveOccurred())
+
+	verbsByResource := map[string][]string{}
+	for _, r := range resources.APIResources {
+		verbsByResource[r.Name] = r.Verbs
+	}
+	g.Expect(verbsByResource).To(HaveKey("nodes"))
+	// Note: The API server serves all these verbs for every resource, so discovery must advertise them.
+	g.Expect(verbsByResource["nodes"]).To(ConsistOf("create", "delete", "deletecollection", "get", "list", "patch", "update", "watch"))
+}
+
+func TestAPI_errors(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	wcmux, restConfig := setupWorkloadClusterListener(g, getCustomPorts())
+	t.Cleanup(func() { _ = wcmux.Shutdown(ctx) })
+
+	httpClient, err := rest.HTTPClientFor(restConfig)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	tests := []struct {
+		name               string
+		method             string
+		path               string
+		contentType        string
+		body               string
+		wantCode           int
+		wantReason         metav1.StatusReason
+		wantMessageContain string
+	}{
+		{
+			name:               "get of a resource that is not served is not found",
+			method:             http.MethodGet,
+			path:               "/api/v1/unknownthings/foo",
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "unknownthings",
+		},
+		{
+			name:               "list of a group that is not served is not found",
+			method:             http.MethodGet,
+			path:               "/apis/unknown.example.com/v1/things",
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "unknown.example.com",
+		},
+		{
+			name:               "get of a missing object is not found",
+			method:             http.MethodGet,
+			path:               "/api/v1/nodes/missing",
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "missing",
+		},
+		{
+			name:               "patch of a missing object is not found",
+			method:             http.MethodPatch,
+			path:               "/api/v1/nodes/missing",
+			contentType:        string(types.MergePatchType),
+			body:               `{"metadata":{"labels":{"foo":"bar"}}}`,
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "missing",
+		},
+		{
+			name:        "create with a body that cannot be decoded is a bad request",
+			method:      http.MethodPost,
+			path:        "/api/v1/nodes",
+			contentType: runtime.ContentTypeJSON,
+			body:        `{"not json`,
+			wantCode:    http.StatusBadRequest,
+			wantReason:  metav1.StatusReasonBadRequest,
+		},
+		{
+			name:        "update with a body that cannot be decoded is a bad request",
+			method:      http.MethodPut,
+			path:        "/api/v1/nodes/foo",
+			contentType: runtime.ContentTypeJSON,
+			body:        `{"not json`,
+			wantCode:    http.StatusBadRequest,
+			wantReason:  metav1.StatusReasonBadRequest,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			req, err := http.NewRequestWithContext(ctx, tt.method, restConfig.Host+tt.path, strings.NewReader(tt.body))
+			g.Expect(err).ToNot(HaveOccurred())
+			if tt.contentType != "" {
+				req.Header.Set("Content-Type", tt.contentType)
+			}
+
+			resp, err := httpClient.Do(req)
+			g.Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = resp.Body.Close() }()
+			g.Expect(resp.StatusCode).To(Equal(tt.wantCode))
+
+			// Clients rely on the body being a Status object to build the error they return.
+			status := &metav1.Status{}
+			g.Expect(json.NewDecoder(resp.Body).Decode(status)).To(Succeed())
+			g.Expect(status.Kind).To(Equal("Status"))
+			g.Expect(status.APIVersion).To(Equal("v1"))
+			g.Expect(status.Status).To(Equal(metav1.StatusFailure))
+			g.Expect(status.Code).To(BeEquivalentTo(tt.wantCode))
+			g.Expect(status.Reason).To(Equal(tt.wantReason))
+			g.Expect(status.Message).To(ContainSubstring(tt.wantMessageContain))
+		})
+	}
 }
 
 func TestAPI_rbacv1_CRUD(t *testing.T) {

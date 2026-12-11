@@ -91,6 +91,7 @@ func Test_cache_client(t *testing.T) {
 			// Check all the computed fields have been updated on the object.
 			g.Expect(obj.CreationTimestamp.IsZero()).To(BeFalse())
 			g.Expect(obj.ResourceVersion).ToNot(BeEmpty())
+			g.Expect(obj.UID).ToNot(BeEmpty())
 
 			// Check internal state of the tracker is as expected.
 			c.resourceGroupsLock.RLock()
@@ -105,6 +106,7 @@ func Test_cache_client(t *testing.T) {
 			g.Expect(r.GetName()).To(Equal("bar"), "name must be equal to object tracker key")
 			g.Expect(r.GetResourceVersion()).To(Equal("1"), "resourceVersion must be set")
 			g.Expect(r.GetCreationTimestamp()).ToNot(BeZero(), "creation timestamp must be set")
+			g.Expect(r.GetUID()).To(Equal(obj.UID), "UID must be set")
 
 			g.Expect(h.Events()).To(ContainElement("foo, CloudMachine=bar, Created"))
 		})
@@ -477,6 +479,26 @@ func Test_cache_client(t *testing.T) {
 			g.Expect(objBefore).To(BeComparableTo(objUpdate), "everything else must be the same")
 
 			g.Expect(h.Events()).To(ContainElement("foo, CloudMachine=baz, Updated"))
+		})
+
+		t.Run("update - UID is immutable", func(t *testing.T) {
+			g := NewWithT(t)
+
+			objBefore := createMachine(t, c, "foo", "uid")
+
+			// An update from a client that doesn't send the UID is not a change.
+			objUpdate := objBefore.DeepCopy()
+			objUpdate.UID = ""
+			g.Expect(c.Update("foo", objUpdate)).To(Succeed())
+			g.Expect(objUpdate.UID).To(Equal(objBefore.UID))
+			g.Expect(objUpdate.ResourceVersion).To(Equal(objBefore.ResourceVersion))
+
+			// A client can't change the UID.
+			objUpdate = objBefore.DeepCopy()
+			objUpdate.UID = "another-uid"
+			objUpdate.Labels = map[string]string{"foo": "bar"}
+			g.Expect(c.Update("foo", objUpdate)).To(Succeed())
+			g.Expect(objUpdate.UID).To(Equal(objBefore.UID))
 		})
 
 		t.Run("update - with conflict", func(t *testing.T) {

@@ -425,6 +425,7 @@ func TestReconcileMachinePoolRequest(t *testing.T) {
 							APIVersion: "v1",
 							Kind:       "Node",
 							Name:       "test-node",
+							UID:        "test-node-uid",
 						},
 					},
 					Conditions: []metav1.Condition{{
@@ -438,6 +439,7 @@ func TestReconcileMachinePoolRequest(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "test-node",
+						UID:  "test-node-uid",
 					},
 					Spec: corev1.NodeSpec{
 						// This providerID is not in the list above, so the reconciler will try (and fail) to delete it
@@ -489,6 +491,7 @@ func TestReconcileMachinePoolRequest(t *testing.T) {
 							APIVersion: "v1",
 							Kind:       "Node",
 							Name:       "test-node",
+							UID:        "test-node-uid",
 						},
 					},
 					Conditions: []metav1.Condition{{
@@ -502,6 +505,7 @@ func TestReconcileMachinePoolRequest(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "test-node",
+						UID:  "test-node-uid",
 					},
 					Spec: corev1.NodeSpec{
 						// This providerID is not in the list above, so the reconciler will try (and fail) to delete it
@@ -553,6 +557,7 @@ func TestReconcileMachinePoolRequest(t *testing.T) {
 							APIVersion: "v1",
 							Kind:       "Node",
 							Name:       "test-node",
+							UID:        "test-node-uid",
 						},
 					},
 					Conditions: []metav1.Condition{{
@@ -566,6 +571,7 @@ func TestReconcileMachinePoolRequest(t *testing.T) {
 				{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "test-node",
+						UID:  "test-node-uid",
 					},
 					Spec: corev1.NodeSpec{
 						// This providerID is not in the list above, so the reconciler will try (and fail) to delete it

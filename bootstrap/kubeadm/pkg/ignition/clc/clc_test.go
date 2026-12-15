@@ -656,6 +656,158 @@ func TestRender(t *testing.T) {
 				},
 			},
 		},
+		{
+			desc: "NTP explicitly disabled does not enable ntpd or write ntp.conf",
+			input: &cloudinit.BaseUserData{
+				KubeadmCommand: "kubeadm join",
+				NTP: &bootstrapv1.NTP{
+					Enabled: new(false),
+					Servers: []string{"foo.bar"},
+				},
+			},
+			wantIgnition: types.Config{
+				Ignition: types.Ignition{
+					Version: "2.3.0",
+				},
+				Storage: types.Storage{
+					Files: []types.File{
+						{
+							Node: types.Node{
+								Filesystem: "root",
+								Path:       "/etc/kubeadm.sh",
+							},
+							FileEmbedded1: types.FileEmbedded1{
+								Contents: types.FileContents{
+									Source: "data:,%23!%2Fbin%2Fbash%0Aset%20-e%0A%0A%0Akubeadm%20join%0Amkdir%20-p%20%2Frun%2Fcluster-api%20%26%26%20echo%20success%20%3E%20%2Frun%2Fcluster-api%2Fbootstrap-success.complete%0Amv%20%2Fetc%2Fkubeadm.yml%20%2Ftmp%2F%0A",
+								},
+								Mode: new(448),
+							},
+						},
+						{
+							Node: types.Node{
+								Filesystem: "root",
+								Path:       "/etc/kubeadm.yml",
+							},
+							FileEmbedded1: types.FileEmbedded1{
+								Contents: types.FileContents{
+									Source: "data:,---%0Afoo%0A",
+								},
+								Mode: new(384),
+							},
+						},
+					},
+				},
+				Systemd: types.Systemd{
+					Units: []types.Unit{
+						{
+							Contents: "[Unit]\nDescription=kubeadm\n# Run only once. After successful run, this file is moved to /tmp/.\nConditionPathExists=/etc/kubeadm.yml\nAfter=network.target\n[Service]\n# To not restart the unit when it exits, as it is expected.\nType=oneshot\nExecStart=/bin/bash /etc/kubeadm.sh\n[Install]\nWantedBy=multi-user.target\n",
+							Enabled:  new(true),
+							Name:     "kubeadm.service",
+						},
+					},
+				},
+			},
+		},
+		{
+			desc: "disk setup with layout false and omitted filesystem overwrite",
+			input: &cloudinit.BaseUserData{
+				KubeadmCommand: "kubeadm join",
+				DiskSetup: &bootstrapv1.DiskSetup{
+					Partitions: []bootstrapv1.Partition{
+						{
+							Device:    "/dev/disk/azure/scsi1/lun0",
+							Layout:    new(false),
+							Overwrite: new(false),
+							TableType: "gpt",
+						},
+						{
+							Device: "/dev/disk/azure/scsi1/lun1",
+						},
+					},
+					Filesystems: []bootstrapv1.Filesystem{
+						{
+							Device:     "/dev/disk/azure/scsi1/lun0",
+							Filesystem: "ext4",
+							Label:      "test_disk",
+						},
+						{
+							Device:     "/dev/disk/azure/scsi1/lun1",
+							Filesystem: "xfs",
+							Label:      "data_disk",
+							Overwrite:  new(false),
+						},
+					},
+				},
+			},
+			wantIgnition: types.Config{
+				Ignition: types.Ignition{
+					Version: "2.3.0",
+				},
+				Storage: types.Storage{
+					Disks: []types.Disk{
+						{
+							Device: "/dev/disk/azure/scsi1/lun0",
+						},
+						{
+							Device: "/dev/disk/azure/scsi1/lun1",
+						},
+					},
+					Filesystems: []types.Filesystem{
+						{
+							Name: "test_disk",
+							Mount: &types.Mount{
+								Device: "/dev/disk/azure/scsi1/lun0",
+								Format: "ext4",
+								Label:  new("test_disk"),
+							},
+						},
+						{
+							Name: "data_disk",
+							Mount: &types.Mount{
+								Device: "/dev/disk/azure/scsi1/lun1",
+								Format: "xfs",
+								Label:  new("data_disk"),
+							},
+						},
+					},
+					Files: []types.File{
+						{
+							Node: types.Node{
+								Filesystem: "root",
+								Path:       "/etc/kubeadm.sh",
+							},
+							FileEmbedded1: types.FileEmbedded1{
+								Contents: types.FileContents{
+									Source: "data:,%23!%2Fbin%2Fbash%0Aset%20-e%0A%0A%0Akubeadm%20join%0Amkdir%20-p%20%2Frun%2Fcluster-api%20%26%26%20echo%20success%20%3E%20%2Frun%2Fcluster-api%2Fbootstrap-success.complete%0Amv%20%2Fetc%2Fkubeadm.yml%20%2Ftmp%2F%0A",
+								},
+								Mode: new(448),
+							},
+						},
+						{
+							Node: types.Node{
+								Filesystem: "root",
+								Path:       "/etc/kubeadm.yml",
+							},
+							FileEmbedded1: types.FileEmbedded1{
+								Contents: types.FileContents{
+									Source: "data:,---%0Afoo%0A",
+								},
+								Mode: new(384),
+							},
+						},
+					},
+				},
+				Systemd: types.Systemd{
+					Units: []types.Unit{
+						{
+							Contents: "[Unit]\nDescription=kubeadm\n# Run only once. After successful run, this file is moved to /tmp/.\nConditionPathExists=/etc/kubeadm.yml\nAfter=network.target\n[Service]\n# To not restart the unit when it exits, as it is expected.\nType=oneshot\nExecStart=/bin/bash /etc/kubeadm.sh\n[Install]\nWantedBy=multi-user.target\n",
+							Enabled:  new(true),
+							Name:     "kubeadm.service",
+						},
+					},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tc {

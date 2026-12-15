@@ -104,7 +104,7 @@ systemd:
         ExecStart=/bin/bash /etc/kubeadm.sh
         [Install]
         WantedBy=multi-user.target
-    {{- if .NTP }}{{ if .NTP.Enabled }}
+    {{- if .NTP }}{{ if DerefBool .NTP.Enabled }}
     - name: ntpd.service
       enabled: true
     {{- end }}{{- end }}
@@ -135,7 +135,7 @@ storage:
       {{- with .Overwrite }}
       wipe_table: {{ . }}
       {{- end }}
-      {{- if .Layout }}
+      {{- if DerefBool .Layout }}
       partitions:
       - {}
       {{- end }}
@@ -148,7 +148,9 @@ storage:
       mount:
         device: {{ .Device }}
         format: {{ .Filesystem }}
-        wipe_filesystem: {{ .Overwrite }}
+        {{- with .Overwrite }}
+        wipe_filesystem: {{ . }}
+        {{- end }}
         label: {{ .Label }}
         {{- if .ExtraOpts }}
         options:
@@ -232,7 +234,7 @@ storage:
         inline: |
           ---
           {{ .KubeadmConfig | Indent 10 }}
-    {{- if .NTP }}{{- if and .NTP.Enabled .NTP.Servers }}
+    {{- if .NTP }}{{- if and (DerefBool .NTP.Enabled) .NTP.Servers }}
     - path: /etc/ntp.conf
       mode: 0644
       contents:
@@ -274,6 +276,7 @@ func defaultTemplateFuncMap() template.FuncMap {
 		"Join":           strings.Join,
 		"MountpointName": mountpointName,
 		"ParseOwner":     parseOwner,
+		"DerefBool":      derefBool,
 	}
 }
 
@@ -290,6 +293,10 @@ func templateYAMLIndent(i int, input string) string {
 type owner struct {
 	User  *string
 	Group *string
+}
+
+func derefBool(b *bool) bool {
+	return ptr.Deref(b, false)
 }
 
 func parseOwner(ownerRaw string) owner {

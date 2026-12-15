@@ -262,7 +262,7 @@ func (h *apiServerHandler) apisDiscovery(req *restful.Request, resp *restful.Res
 			return
 		}
 
-		_ = resp.WriteErrorString(http.StatusInternalServerError, fmt.Sprintf("discovery info not defined for %s/%s", req.PathParameter("group"), req.PathParameter("version")))
+		writeError(resp, notFoundError(fmt.Sprintf("discovery info not defined for %s/%s", req.PathParameter("group"), req.PathParameter("version"))))
 		return
 	}
 

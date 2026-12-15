@@ -423,6 +423,14 @@ func TestAPI_errors(t *testing.T) {
 			wantMessageContain: "unknown.example.com",
 		},
 		{
+			name:               "discovery of a group that is not served is not found",
+			method:             http.MethodGet,
+			path:               "/apis/unknown.example.com/v1",
+			wantCode:           http.StatusNotFound,
+			wantReason:         metav1.StatusReasonNotFound,
+			wantMessageContain: "unknown.example.com",
+		},
+		{
 			name:               "get of a missing object is not found",
 			method:             http.MethodGet,
 			path:               "/api/v1/nodes/missing",

@@ -481,6 +481,21 @@ func Test_cache_client(t *testing.T) {
 			g.Expect(h.Events()).To(ContainElement("foo, CloudMachine=baz, Updated"))
 		})
 
+		t.Run("patch - fails if the patch cannot be applied", func(t *testing.T) {
+			g := NewWithT(t)
+
+			obj := createMachine(t, c, "foo", "patch-invalid")
+
+			err := c.Patch("foo", obj.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"not json`)))
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsBadRequest(err)).To(BeTrue())
+
+			// Note: The patch is valid JSON, but the patched object cannot be decoded; like the kube-apiserver, this is an invalid request.
+			err = c.Patch("foo", obj.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":"not-a-map"}}`)))
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsInvalid(err)).To(BeTrue())
+		})
+
 		t.Run("update - UID is immutable", func(t *testing.T) {
 			g := NewWithT(t)
 

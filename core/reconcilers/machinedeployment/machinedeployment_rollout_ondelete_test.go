@@ -334,6 +334,100 @@ func TestReconcileOldMachineSetsOnDelete(t *testing.T) {
 				"ms2": {"scale down to align MachineSet spec.replicas to MachineDeployment spec.replicas"},
 			},
 		},
+		{
+			name: "OnDelete strategy: scale down oldMS with both deleted machines and additional md scale down",
+			machineDeployment: &clusterv1.MachineDeployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "md",
+				},
+				Spec: clusterv1.MachineDeploymentSpec{
+					Rollout: clusterv1.MachineDeploymentRolloutSpec{
+						Strategy: clusterv1.MachineDeploymentRolloutStrategy{
+							Type: clusterv1.OnDeleteMachineDeploymentStrategyType,
+						},
+					},
+					Replicas: ptr.To[int32](2),
+				},
+			},
+			scaleIntent: map[string]int32{},
+			newMachineSet: &clusterv1.MachineSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "ms3",
+				},
+				Spec: clusterv1.MachineSetSpec{
+					Replicas: ptr.To[int32](0),
+				},
+			},
+			oldMachineSets: []*clusterv1.MachineSet{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ms1",
+					},
+					Spec: clusterv1.MachineSetSpec{
+						Replicas: ptr.To[int32](5),
+					},
+					Status: clusterv1.MachineSetStatus{
+						Replicas: ptr.To[int32](3), // two machines have been deleted
+					},
+				},
+			},
+			expectScaleIntent: map[string]int32{
+				"ms1": 2, // scaled down by 2 for deleted machines and 1 more to match md replicas
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {
+					"scale down to align to existing Machines",
+					"scale down to align MachineSet spec.replicas to MachineDeployment spec.replicas",
+				},
+			},
+		},
+		{
+			name: "OnDelete strategy: scale down oldMS to zero when md is scaled to zero and machines were deleted",
+			machineDeployment: &clusterv1.MachineDeployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "md",
+				},
+				Spec: clusterv1.MachineDeploymentSpec{
+					Rollout: clusterv1.MachineDeploymentRolloutSpec{
+						Strategy: clusterv1.MachineDeploymentRolloutStrategy{
+							Type: clusterv1.OnDeleteMachineDeploymentStrategyType,
+						},
+					},
+					Replicas: ptr.To[int32](0),
+				},
+			},
+			scaleIntent: map[string]int32{},
+			newMachineSet: &clusterv1.MachineSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "ms3",
+				},
+				Spec: clusterv1.MachineSetSpec{
+					Replicas: ptr.To[int32](0),
+				},
+			},
+			oldMachineSets: []*clusterv1.MachineSet{
+				{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "ms1",
+					},
+					Spec: clusterv1.MachineSetSpec{
+						Replicas: ptr.To[int32](5),
+					},
+					Status: clusterv1.MachineSetStatus{
+						Replicas: ptr.To[int32](3),
+					},
+				},
+			},
+			expectScaleIntent: map[string]int32{
+				"ms1": 0,
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {
+					"scale down to align to existing Machines",
+					"scale down to align MachineSet spec.replicas to MachineDeployment spec.replicas",
+				},
+			},
+		},
 	}
 	for _, tt := range testCases {
 		t.Run(tt.name, func(t *testing.T) {

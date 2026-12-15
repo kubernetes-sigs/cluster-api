@@ -1665,6 +1665,19 @@ func TestClusterValidation(t *testing.T) {
 
 func TestClusterTopologyValidation(t *testing.T) {
 	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.ClusterTopologyWorkerVersionPinning, true)
+	clusterWithMachineNaming := func(template string) *clusterv1.Cluster {
+		return builder.Cluster("fooboo", "cluster1").
+			WithTopology(builder.ClusterTopology().
+				WithClass("foo").
+				WithVersion("v1.34.0").
+				WithMachineDeployment(builder.MachineDeploymentTopology("workers1").
+					WithClass("aa").
+					WithVersion("v1.31.0").
+					WithMachineNaming(clusterv1.MachineNamingSpec{Template: template}).
+					Build()).
+				Build()).
+			Build()
+	}
 
 	tests := []struct {
 		name                         string
@@ -1698,6 +1711,26 @@ func TestClusterTopologyValidation(t *testing.T) {
 					WithMachineDeployment(builder.MachineDeploymentTopology("workers1").WithClass("aa").WithVersion("v1.31.0").Build()).
 					Build()).
 				Build(),
+		},
+		{
+			name:      "should accept a MachineDeployment machineNaming template with the random variable",
+			in:        clusterWithMachineNaming("{{ .cluster.name }}-{{ .random }}"),
+			expectErr: false,
+		},
+		{
+			name:      "should reject a MachineDeployment machineNaming template without the random variable",
+			in:        clusterWithMachineNaming("{{ .cluster.name }}"),
+			expectErr: true,
+		},
+		{
+			name:      "should reject a MachineDeployment machineNaming template that generates an invalid DNS name",
+			in:        clusterWithMachineNaming("Invalid-{{ .random }}"),
+			expectErr: true,
+		},
+		{
+			name:      "should reject a malformed MachineDeployment machineNaming template",
+			in:        clusterWithMachineNaming("{{ .cluster.name"),
+			expectErr: true,
 		},
 		{
 			name:      "should return error when topology does not have class",

@@ -495,23 +495,25 @@ func validateNamingStrategies(clusterClass *clusterv1.ClusterClass) field.ErrorL
 	}
 
 	for _, md := range clusterClass.Spec.Workers.MachineDeployments {
-		if md.Naming.Template == "" {
-			continue
-		}
-		name, err := topologynames.MachineDeploymentNameGenerator(md.Naming.Template, "cluster", "mdtopology").GenerateName()
-		templateFldPath := field.NewPath("spec", "workers", "machineDeployments").Key(md.Class).Child("naming", "template")
-		if err != nil {
-			allErrs = append(allErrs,
-				field.Invalid(
-					templateFldPath,
-					md.Naming.Template,
-					fmt.Sprintf("invalid MachineDeployment name template: %v", err),
-				))
-		} else {
-			for _, err := range validation.IsDNS1123Subdomain(name) {
-				allErrs = append(allErrs, field.Invalid(templateFldPath, md.Naming.Template, err))
+		if md.Naming.Template != "" {
+			name, err := topologynames.MachineDeploymentNameGenerator(md.Naming.Template, "cluster", "mdtopology").GenerateName()
+			templateFldPath := field.NewPath("spec", "workers", "machineDeployments").Key(md.Class).Child("naming", "template")
+			if err != nil {
+				allErrs = append(allErrs,
+					field.Invalid(
+						templateFldPath,
+						md.Naming.Template,
+						fmt.Sprintf("invalid MachineDeployment name template: %v", err),
+					))
+			} else {
+				for _, err := range validation.IsDNS1123Subdomain(name) {
+					allErrs = append(allErrs, field.Invalid(templateFldPath, md.Naming.Template, err))
+				}
 			}
 		}
+
+		machineNamingPath := field.NewPath("spec", "workers", "machineDeployments").Key(md.Class).Child("machineNaming")
+		allErrs = append(allErrs, validateMDMachineNaming(md.MachineNaming, machineNamingPath)...)
 	}
 
 	for _, mp := range clusterClass.Spec.Workers.MachinePools {

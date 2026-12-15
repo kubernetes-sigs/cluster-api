@@ -27,6 +27,8 @@ spec:
     - class: default-worker
       naming:
         template: "{{ .cluster.name }}-md-{{ .machineDeployment.topologyName }}-{{ .random }}"
+      machineNaming:
+        template: "{{ .cluster.name }}-{{ .random }}"
       bootstrap:
         templateRef:
           apiVersion: bootstrap.cluster.x-k8s.io/v1beta2

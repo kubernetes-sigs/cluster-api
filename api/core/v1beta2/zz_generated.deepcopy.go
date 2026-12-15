@@ -1614,6 +1614,7 @@ func (in *MachineDeploymentClass) DeepCopyInto(out *MachineDeploymentClass) {
 	out.Infrastructure = in.Infrastructure
 	in.HealthCheck.DeepCopyInto(&out.HealthCheck)
 	out.Naming = in.Naming
+	out.MachineNaming = in.MachineNaming
 	in.Deletion.DeepCopyInto(&out.Deletion)
 	if in.Taints != nil {
 		in, out := &in.Taints, &out.Taints
@@ -2109,6 +2110,7 @@ func (in *MachineDeploymentStatus) DeepCopy() *MachineDeploymentStatus {
 func (in *MachineDeploymentTopology) DeepCopyInto(out *MachineDeploymentTopology) {
 	*out = *in
 	in.Metadata.DeepCopyInto(&out.Metadata)
+	out.MachineNaming = in.MachineNaming
 	if in.Replicas != nil {
 		in, out := &in.Replicas, &out.Replicas
 		*out = new(int32)

@@ -495,6 +495,13 @@ type MachineDeploymentClass struct {
 	// +optional
 	Naming MachineDeploymentClassNamingSpec `json:"naming,omitempty,omitzero"`
 
+	// machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment.
+	// If not defined, Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`.
+	// This value can be overridden while defining a Cluster topology using this MachineDeploymentClass.
+	// Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
+	// +optional
+	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty,omitzero"`
+
 	// deletion contains configuration options for Machine deletion.
 	// +optional
 	Deletion MachineDeploymentClassMachineDeletionSpec `json:"deletion,omitempty,omitzero"`

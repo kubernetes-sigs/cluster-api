@@ -185,6 +185,24 @@ func TestClusterClassValidation(t *testing.T) {
 		Kind:       "barTemplate",
 		Name:       "another-baz",
 	}
+	clusterClassWithMachineNaming := func(template string) *clusterv1.ClusterClass {
+		return builder.ClusterClass(metav1.NamespaceDefault, "class1").
+			WithInfrastructureClusterTemplate(
+				builder.InfrastructureClusterTemplate(metav1.NamespaceDefault, "infra1").Build()).
+			WithControlPlaneTemplate(
+				builder.ControlPlaneTemplate(metav1.NamespaceDefault, "cp1").Build()).
+			WithControlPlaneInfrastructureMachineTemplate(
+				builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "cp-infra1").Build()).
+			WithWorkerMachineDeploymentClasses(
+				*builder.MachineDeploymentClass("aa").
+					WithInfrastructureTemplate(
+						builder.InfrastructureMachineTemplate(metav1.NamespaceDefault, "md-infra1").Build()).
+					WithBootstrapTemplate(
+						builder.BootstrapTemplate(metav1.NamespaceDefault, "md-bootstrap1").Build()).
+					WithMachineNaming(clusterv1.MachineNamingSpec{Template: template}).
+					Build()).
+			Build()
+	}
 
 	tests := []struct {
 		name                                 string
@@ -1799,6 +1817,7 @@ func TestClusterClassValidation(t *testing.T) {
 						WithBootstrapTemplate(
 							builder.BootstrapTemplate(metav1.NamespaceDefault, "bootstrap1").Build()).
 						WithNaming(&clusterv1.MachineDeploymentClassNamingSpec{Template: "{{ .cluster.name }}-md-{{ .machineDeployment.topologyName }}-{{ .random }}"}).
+						WithMachineNaming(clusterv1.MachineNamingSpec{Template: "{{ .cluster.name }}-{{ .random }}"}).
 						Build()).
 				WithWorkerMachinePoolClasses(
 					*builder.MachinePoolClass("bb").
@@ -1810,6 +1829,21 @@ func TestClusterClassValidation(t *testing.T) {
 						Build()).
 				Build(),
 			expectErr: false,
+		},
+		{
+			name:      "should return error when machineNaming.template does not include the random variable",
+			in:        clusterClassWithMachineNaming("{{ .cluster.name }}"),
+			expectErr: true,
+		},
+		{
+			name:      "should return error when machineNaming.template generates an invalid DNS name",
+			in:        clusterClassWithMachineNaming("Invalid-{{ .random }}"),
+			expectErr: true,
+		},
+		{
+			name:      "should return error when machineNaming.template is malformed",
+			in:        clusterClassWithMachineNaming("{{ .cluster.name"),
+			expectErr: true,
 		},
 		{
 			name: "should return error for invalid InfraCluster Infrastructure.Naming.template",

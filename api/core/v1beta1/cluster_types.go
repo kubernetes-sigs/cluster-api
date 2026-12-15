@@ -720,6 +720,13 @@ type MachineDeploymentTopology struct {
 	// +kubebuilder:validation:MaxLength=63
 	Name string `json:"name"`
 
+	// machineNaming allows changing the naming pattern used when creating Machines within this MachineDeployment.
+	// If not defined, the value from the MachineDeploymentClass will be used. If neither is defined,
+	// Machines will use the default naming pattern: `{{ .machineSet.name }}-{{ .random }}`.
+	// Note: InfraMachines & BootstrapConfigs will use the same name as the corresponding Machines.
+	// +optional
+	MachineNaming MachineNamingSpec `json:"machineNaming,omitempty,omitzero"`
+
 	// version is the optional Kubernetes version for this MachineDeployment.
 	// When set, it overrides Cluster.spec.topology.version for this MachineDeployment only,
 	// enabling manual version management and upgrade scheduling.

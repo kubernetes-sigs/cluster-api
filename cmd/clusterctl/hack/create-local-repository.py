@@ -44,10 +44,9 @@ import sys
 import errno
 import json
 import os
+import shutil
 import subprocess
 import urllib.request
-from distutils.dir_util import copy_tree
-from distutils.file_util import copy_file
 
 settings = {}
 
@@ -56,6 +55,7 @@ providers = {
         'componentsFile': 'core-components.yaml',
         'nextVersion': 'v1.14.99',
         'type': 'CoreProvider',
+        'configFolder': 'core/config/default',
     },
     'bootstrap-kubeadm': {
         'componentsFile': 'bootstrap-components.yaml',
@@ -107,13 +107,14 @@ def load_providers():
 
 def execCmd(args):
     try:
+        # Note: stderr is merged into stdout, so the output is also what explains a failure.
         out = subprocess.Popen(args,
                                stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
 
-        stdout, stderr = out.communicate()
-        if stderr is not None:
-            raise Exception('stderr contains: \n{}'.format(stderr))
+        stdout, _ = out.communicate()
+        if out.returncode != 0:
+            raise Exception('exit code {}, output: \n{}'.format(out.returncode, stdout.decode(errors='replace')))
 
         return stdout
     except Exception as e:
@@ -144,10 +145,10 @@ def write_local_repository(provider, version, components_file, components_yaml, 
         f.write(components_yaml)
         f.close()
 
-        copy_file(metadata_file, provider_folder)
+        shutil.copy(metadata_file, provider_folder)
 
         if provider == "infrastructure-docker":
-            copy_tree("test/infrastructure/docker/templates", provider_folder)
+            shutil.copytree("test/infrastructure/docker/templates", provider_folder, dirs_exist_ok=True)
 
         return components_path
     except Exception as e:

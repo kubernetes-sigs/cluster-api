@@ -30,6 +30,7 @@ import (
 
 	"github.com/blang/semver/v4"
 	pkgerrors "github.com/pkg/errors"
+	"golang.org/x/mod/module"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
@@ -58,6 +59,12 @@ func NewClient(scheme, host string) *Client {
 
 // GetVersions returns the a sorted list of semantical versions which exist for a go module.
 func (g *Client) GetVersions(ctx context.Context, gomodulePath string) (semver.Versions, error) {
+	// The goproxy protocol requires upper-case letters in module paths to be case-encoded (e.g. "Azure" -> "!azure").
+	escapedModulePath, err := module.EscapePath(gomodulePath)
+	if err != nil {
+		return nil, pkgerrors.Wrapf(err, "failed to get versions: invalid go module path %q", gomodulePath)
+	}
+
 	parsedVersions := semver.Versions{}
 
 	majorVersionNumber := 1
@@ -69,7 +76,7 @@ func (g *Client) GetVersions(ctx context.Context, gomodulePath string) (semver.V
 		rawURL := url.URL{
 			Scheme: g.scheme,
 			Host:   g.host,
-			Path:   path.Join(gomodulePath, majorVersion, "@v", "/list"),
+			Path:   path.Join(escapedModulePath, majorVersion, "@v", "/list"),
 		}
 		majorVersionNumber++
 

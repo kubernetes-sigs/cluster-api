@@ -57,6 +57,12 @@ func TestClient_GetVersions(t *testing.T) {
 		fmt.Fprint(w, "v2.0.0\n")
 	})
 
+	// setup an handler for a module path with upper-case letters, which the goproxy protocol case-encodes
+	muxGoproxy.HandleFunc("/github.com/!o!x/r3/@v/list", func(w http.ResponseWriter, r *http.Request) {
+		goproxytest.HTTPTestMethod(t, r, "GET")
+		fmt.Fprint(w, "v1.0.0\n")
+	})
+
 	tests := []struct {
 		name         string
 		gomodulePath string
@@ -86,6 +92,14 @@ func TestClient_GetVersions(t *testing.T) {
 				semver.MustParse("1.1.0"),
 				semver.MustParse("2.0.0"),
 				semver.MustParse("2.0.1"),
+			},
+			false,
+		},
+		{
+			"Module path with upper-case letters",
+			"github.com/OX/r3",
+			semver.Versions{
+				semver.MustParse("1.0.0"),
 			},
 			false,
 		},

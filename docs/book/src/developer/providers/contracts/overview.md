@@ -28,6 +28,13 @@ See [Cluster API release vs contract versions](../../../reference/versions.md#cl
   
 Additional rules must be considered for a provider to work with the [clusterctl CLI](clusterctl.md).
 
+Each resource kind should satisfy only one provider contract. For example, the same kind should not be used as both
+the InfraCluster and the ControlPlane of a Cluster, even if a single resource could hold all the required fields.
+Using a separate kind for each contract keeps the responsibilities of each resource clear, and it is required for
+ClusterClass support, which expects the InfraCluster and the ControlPlane to be two different resource kinds.
+See the [Managed Kubernetes in CAPI proposal](https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/proposals/20220725-managed-kubernetes.md)
+for more details.
+
 ## Improving and contributing to the contract
 
 The definition of the contract between Cluster API and providers may be changed in future versions of Cluster API. 

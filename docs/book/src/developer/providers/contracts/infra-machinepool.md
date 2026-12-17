@@ -49,6 +49,7 @@ in order to address very specific needs).
 | [InfraMachinePool: pausing]                                          | No        |                                      |
 | [InfraMachinePool: conditions]                                       | No        |                                      |
 | [InfraMachinePool: replicas]                                         | Yes       |                                      |
+| [InfraMachinePool: rollouts]                                         | No        |                                      |
 | [InfraMachinePool: terminal failures]                                | No        |                                      |
 | [InfraMachinePoolTemplate, InfraMachineTemplatePoolList resource definition] | No | Mandatory for ClusterClasses support |
 | [InfraMachinePoolTemplate: support for SSA dry run]                  | No        | Mandatory for ClusterClasses support |
@@ -408,6 +409,14 @@ type FooMachinePoolStatus struct {
 
 The value from this field is surfaced via the MachinePool's `status.replicas` field.
 
+### InfraMachinePool: rollouts
+
+Providers SHOULD roll out instances when the MachinePool's `spec.template.spec.bootstrap.configRef` changes to reference a different object.
+Providers SHOULD NOT roll out instances solely because the content of the bootstrap data Secret changes, because it also changes when the bootstrap token is refreshed.
+
+Changes to the InfraMachinePool spec are applied in place to the existing InfraMachinePool.
+Providers SHOULD handle these changes without replacing the underlying cloud resource.
+
 ### InfraMachinePool: terminal failures
 
 Starting from the v1beta2 contract version, there is no more special treatment for provider's terminal failures within Cluster API.
@@ -522,6 +531,7 @@ The clusterctl command is designed to work with all the providers compliant with
 [InfraMachinePool: pausing]: #inframachinepool-pausing
 [InfraMachinePool: conditions]: #inframachinepool-conditions
 [InfraMachinePool: replicas]: #inframachinepool-replicas
+[InfraMachinePool: rollouts]: #inframachinepool-rollouts
 [InfraMachinePool: terminal failures]: #inframachinepool-terminal-failures
 [InfraMachinePoolTemplate, InfraMachineTemplatePoolList resource definition]: #inframachinepooltemplate-inframachinetemplatepoollist-resource-definition
 [InfraMachinePoolTemplate: support for SSA dry run]: #inframachinepooltemplate-support-for-ssa-dry-run

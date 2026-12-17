@@ -35,6 +35,7 @@ source of inspiration and ideas for others.
 - [Kairos](https://github.com/kairos-io/cluster-api-provider-kairos)
 - [Kamaji](https://github.com/clastix/cluster-api-control-plane-provider-kamaji)
 - [Kubeadm](https://github.com/kubernetes-sigs/cluster-api/tree/main/controlplane/kubeadm)
+- [Lodia](https://github.com/lodia-io/cluster-api-provider-lodia)
 - [MicroK8s](https://github.com/canonical/cluster-api-control-plane-provider-microk8s)
 - [Nested](https://github.com/kubernetes-sigs/cluster-api-provider-nested)
 - [RKE2](https://github.com/rancher/cluster-api-provider-rke2)

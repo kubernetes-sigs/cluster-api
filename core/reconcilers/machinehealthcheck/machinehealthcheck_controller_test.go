@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -38,6 +40,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -3146,4 +3149,169 @@ func TestPatchTargets(t *testing.T) {
 
 	// Target with wrong patch helper will fail but the other one will be patched.
 	g.Expect(r.patchHealthyTargets(context.TODO(), logr.New(log.NullLogSink{}), []healthCheckTarget{target1, target3}, mhc)).ToNot(BeEmpty())
+}
+
+func TestPatchUnhealthyTargetsWithExternalRemediation(t *testing.T) {
+	namespace := metav1.NamespaceDefault
+	labels := map[string]string{"cluster": "foo", "nodepool": "bar"}
+	cluster := &clusterv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      testClusterName,
+			Namespace: namespace,
+		},
+	}
+	requestGVK := builder.RemediationGroupVersion.WithKind("GenericExternalRemediation")
+
+	tests := []struct {
+		name            string
+		existingRequest bool
+		missingTemplate bool
+		// createErr is returned when creating the remediation request for machine-a.
+		createErr       error
+		wantErrMachines []string
+		wantRequests    []string
+		// wantMarked maps each Machine expected to be marked unhealthy to its ExternallyRemediated reason;
+		// the other Machines are expected to be untouched.
+		wantMarked map[string]string
+	}{
+		{
+			name:            "a Machine that already has a remediation request does not stop the others",
+			existingRequest: true,
+			wantRequests:    []string{"machine-a", "machine-b"},
+			wantMarked: map[string]string{
+				"machine-b": clusterv1.MachineExternallyRemediatedWaitingForRemediationReason,
+			},
+		},
+		{
+			name:            "a missing remediation template does not stop the others",
+			missingTemplate: true,
+			wantErrMachines: []string{"machine-a", "machine-b"},
+			wantMarked: map[string]string{
+				"machine-a": clusterv1.MachineExternallyRemediatedRemediationTemplateNotFoundReason,
+				"machine-b": clusterv1.MachineExternallyRemediatedRemediationTemplateNotFoundReason,
+			},
+		},
+		{
+			name:            "failing to create a remediation request does not stop the others",
+			createErr:       errors.New("inject error for create GenericExternalRemediation"),
+			wantErrMachines: []string{"machine-a"},
+			wantRequests:    []string{"machine-b"},
+			wantMarked: map[string]string{
+				"machine-a": clusterv1.MachineExternallyRemediatedRemediationRequestCreationFailedReason,
+				"machine-b": clusterv1.MachineExternallyRemediatedWaitingForRemediationReason,
+			},
+		},
+		{
+			name:         "a remediation request that already exists but is not yet visible does not stop the others",
+			createErr:    apierrors.NewAlreadyExists(schema.GroupResource{Group: requestGVK.Group, Resource: "genericexternalremediations"}, "machine-a"),
+			wantRequests: []string{"machine-b"},
+			wantMarked: map[string]string{
+				"machine-b": clusterv1.MachineExternallyRemediatedWaitingForRemediationReason,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			mhc := newMachineHealthCheckWithLabels("mhc", namespace, testClusterName, labels)
+			mhc.Spec.Remediation.TemplateRef = clusterv1.MachineHealthCheckRemediationTemplateReference{
+				APIVersion: builder.RemediationGroupVersion.String(),
+				Kind:       "GenericExternalRemediationTemplate",
+				Name:       "remediation-template",
+			}
+
+			machines := []*clusterv1.Machine{
+				newTestMachine("machine-a", namespace, testClusterName, "node-a", labels),
+				newTestMachine("machine-b", namespace, testClusterName, "node-b", labels),
+			}
+			objs := []client.Object{mhc}
+			for _, m := range machines {
+				m.ResourceVersion = "999"
+				objs = append(objs, m)
+			}
+			if !tt.missingTemplate {
+				template := &unstructured.Unstructured{Object: map[string]any{
+					"spec": map[string]any{"template": map[string]any{}},
+				}}
+				template.SetGroupVersionKind(builder.RemediationGroupVersion.WithKind(mhc.Spec.Remediation.TemplateRef.Kind))
+				template.SetName(mhc.Spec.Remediation.TemplateRef.Name)
+				template.SetNamespace(namespace)
+				objs = append(objs, template)
+			}
+			if tt.existingRequest {
+				request := &unstructured.Unstructured{}
+				request.SetGroupVersionKind(requestGVK)
+				request.SetName("machine-a")
+				request.SetNamespace(namespace)
+				objs = append(objs, request)
+			}
+
+			cl := fake.NewClientBuilder().WithObjects(objs...).WithStatusSubresource(&clusterv1.Machine{}).WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if tt.createErr != nil && obj.GetName() == "machine-a" && obj.GetObjectKind().GroupVersionKind() == requestGVK {
+						return tt.createErr
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			}).Build()
+			recorder := record.NewFakeRecorder(32)
+			r := &Reconciler{
+				Client:   cl,
+				recorder: recorder,
+			}
+
+			var targets []healthCheckTarget
+			for _, m := range machines {
+				// The patch helper snapshots the Machine, so it is created before the conditions are set.
+				patchHelper, err := patch.NewHelper(m, cl)
+				g.Expect(err).ToNot(HaveOccurred())
+
+				v1beta1conditions.MarkFalse(m, clusterv1.MachineHealthCheckSucceededV1Beta1Condition, clusterv1.UnhealthyNodeConditionV1Beta1Reason, clusterv1.ConditionSeverityWarning, "")
+				conditions.Set(m, metav1.Condition{
+					Type:   clusterv1.MachineHealthCheckSucceededCondition,
+					Status: metav1.ConditionFalse,
+					Reason: clusterv1.MachineHealthCheckUnhealthyNodeReason,
+				})
+				targets = append(targets, healthCheckTarget{
+					MHC:         mhc,
+					Machine:     m,
+					patchHelper: patchHelper,
+					Node:        &corev1.Node{},
+				})
+			}
+
+			errs := r.patchUnhealthyTargets(ctx, logr.New(log.NullLogSink{}), targets, cluster, mhc)
+			g.Expect(errs).To(HaveLen(len(tt.wantErrMachines)))
+			for i, name := range tt.wantErrMachines {
+				g.Expect(errs[i]).To(MatchError(ContainSubstring(name)))
+			}
+
+			for _, m := range machines {
+				request := &unstructured.Unstructured{}
+				request.SetGroupVersionKind(requestGVK)
+				err := cl.Get(ctx, client.ObjectKey{Namespace: namespace, Name: m.Name}, request)
+				if slices.Contains(tt.wantRequests, m.Name) {
+					g.Expect(err).ToNot(HaveOccurred())
+				} else {
+					g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+				}
+
+				stored := &clusterv1.Machine{}
+				g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(m), stored)).To(Succeed())
+				reason, marked := tt.wantMarked[m.Name]
+				if !marked {
+					g.Expect(conditions.Has(stored, clusterv1.MachineHealthCheckSucceededCondition)).To(BeFalse())
+					g.Expect(conditions.Has(stored, clusterv1.MachineExternallyRemediatedCondition)).To(BeFalse())
+					continue
+				}
+				g.Expect(v1beta1conditions.IsFalse(stored, clusterv1.MachineHealthCheckSucceededV1Beta1Condition)).To(BeTrue())
+				g.Expect(conditions.IsFalse(stored, clusterv1.MachineHealthCheckSucceededCondition)).To(BeTrue())
+				g.Expect(conditions.Get(stored, clusterv1.MachineExternallyRemediatedCondition)).To(HaveField("Reason", reason))
+				g.Expect(recorder.Events).To(Receive(ContainSubstring(m.Name)))
+			}
+			g.Expect(recorder.Events).To(BeEmpty())
+		})
+	}
 }

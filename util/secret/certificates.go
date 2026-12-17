@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -551,6 +552,11 @@ func newSelfSignedCACert(key crypto.Signer, validityPeriodDays int32) (*x509.Cer
 		return nil, pkgerrors.Wrap(err, "failed to generate serial number for self signed CA certificate")
 	}
 
+	keyUsage := x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign
+	if _, isRSA := key.Public().(*rsa.PublicKey); isRSA {
+		keyUsage |= x509.KeyUsageKeyEncipherment
+	}
+
 	tmpl := x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -559,7 +565,7 @@ func newSelfSignedCACert(key crypto.Signer, validityPeriodDays int32) (*x509.Cer
 		},
 		NotBefore:             now.Add(time.Minute * -5),
 		NotAfter:              notAfter,
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		KeyUsage:              keyUsage,
 		MaxPathLenZero:        true,
 		BasicConstraintsValid: true,
 		MaxPathLen:            0,

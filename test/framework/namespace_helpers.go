@@ -18,7 +18,9 @@ package framework
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -158,14 +160,10 @@ func WatchNamespaceEvents(ctx context.Context, input WatchNamespaceEventsInput) 
 	eventInformer := informerFactory.Core().V1().Events().Informer()
 	_, err = eventInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			e := obj.(*corev1.Event)
-			_, _ = fmt.Fprintf(f, "[New Event] %s\n\tresource: %s/%s/%s\n\treason: %s\n\tmessage: %s\n\tfull: %#v\n",
-				klog.KObj(e), e.InvolvedObject.APIVersion, e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Reason, e.Message, e)
+			writeEvent(f, "New Event", obj.(*corev1.Event))
 		},
 		UpdateFunc: func(_, obj any) {
-			e := obj.(*corev1.Event)
-			_, _ = fmt.Fprintf(f, "[Updated Event] %s\n\tresource: %s/%s/%s\n\treason: %s\n\tmessage: %s\n\tfull: %#v\n",
-				klog.KObj(e), e.InvolvedObject.APIVersion, e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Reason, e.Message, e)
+			writeEvent(f, "Updated Event", obj.(*corev1.Event))
 		},
 		DeleteFunc: func(any) {},
 	})
@@ -176,6 +174,17 @@ func WatchNamespaceEvents(ctx context.Context, input WatchNamespaceEventsInput) 
 	informerFactory.Start(stopInformer)
 	<-ctx.Done()
 	stopInformer <- struct{}{}
+}
+
+// writeEvent writes an event to w, with the full event as JSON on the "full:" line.
+// Note: JSON instead of %#v, so tools consuming the log bundle can parse the full event.
+func writeEvent(w io.Writer, action string, e *corev1.Event) {
+	full, err := json.Marshal(e)
+	if err != nil {
+		full = fmt.Appendf(nil, "{\"error\":%q}", err.Error())
+	}
+	_, _ = fmt.Fprintf(w, "[%s] %s\n\tresource: %s/%s/%s\n\treason: %s\n\tmessage: %s\n\tfull: %s\n",
+		action, klog.KObj(e), e.InvolvedObject.APIVersion, e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Reason, e.Message, full)
 }
 
 // CreateNamespaceAndWatchEventsInput is the input type for CreateNamespaceAndWatchEvents.

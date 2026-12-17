@@ -17,6 +17,9 @@ limitations under the License.
 package secret_test
 
 import (
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"testing"
 	"time"
 
@@ -175,6 +178,28 @@ func TestNewCertificatesForInitialControlPlaneEncryptionAlgorithm(t *testing.T) 
 				decodedKey, err := certs.DecodePrivateKeyPEM(cert.KeyPair.Key)
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(decodedKey).ToNot(BeNil())
+
+				if cert.Purpose == secret.ServiceAccount {
+					// ServiceAccount only has a public key in Cert (sa.pub)
+					block, _ := pem.Decode(cert.KeyPair.Cert)
+					g.Expect(block).ToNot(BeNil())
+					pubKey, err := x509.ParsePKIXPublicKey(block.Bytes)
+					g.Expect(err).ToNot(HaveOccurred())
+					g.Expect(pubKey).ToNot(BeNil())
+					continue
+				}
+
+				decodedCert, err := certs.DecodeCertPEM(cert.KeyPair.Cert)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(decodedCert).ToNot(BeNil())
+
+				g.Expect(decodedCert.KeyUsage & x509.KeyUsageDigitalSignature).ToNot(BeZero())
+				g.Expect(decodedCert.KeyUsage & x509.KeyUsageCertSign).ToNot(BeZero())
+				if _, isRSA := decodedKey.Public().(*rsa.PublicKey); isRSA {
+					g.Expect(decodedCert.KeyUsage & x509.KeyUsageKeyEncipherment).ToNot(BeZero())
+				} else {
+					g.Expect(decodedCert.KeyUsage & x509.KeyUsageKeyEncipherment).To(BeZero())
+				}
 			}
 		})
 	}

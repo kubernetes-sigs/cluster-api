@@ -17,7 +17,13 @@ limitations under the License.
 package certs
 
 import (
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math"
+	"math/big"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 
@@ -226,6 +232,90 @@ func TestNewSigner(t *testing.T) {
 			encodedPubKey, err := EncodePublicKeyPEMFromSigner(signer.Public())
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(encodedPubKey).ToNot(BeEmpty())
+		})
+	}
+}
+
+func TestNewSignedCertKeyUsage(t *testing.T) {
+	caKey, err := NewPrivateKey()
+	if err != nil {
+		t.Fatalf("failed to create CA key: %v", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).SetInt64(math.MaxInt64))
+	if err != nil {
+		t.Fatalf("failed to generate serial number: %v", err)
+	}
+	caTmpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject: pkix.Name{
+			CommonName: "kubernetes",
+		},
+		NotBefore:             time.Now().Add(-5 * time.Minute),
+		NotAfter:              time.Now().Add(10 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign | x509.KeyUsageKeyEncipherment,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caBytes, err := x509.CreateCertificate(rand.Reader, &caTmpl, &caTmpl, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatalf("failed to create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caBytes)
+	if err != nil {
+		t.Fatalf("failed to parse CA cert: %v", err)
+	}
+
+	tests := []struct {
+		name      string
+		algorithm bootstrapv1.EncryptionAlgorithmType
+		isRSA     bool
+	}{
+		{
+			name:      "RSA-2048",
+			algorithm: bootstrapv1.EncryptionAlgorithmRSA2048,
+			isRSA:     true,
+		},
+		{
+			name:      "ECDSA-P256",
+			algorithm: bootstrapv1.EncryptionAlgorithmECDSAP256,
+			isRSA:     false,
+		},
+		{
+			name:      "ML-DSA-44",
+			algorithm: bootstrapv1.EncryptionAlgorithmMLDSA44,
+			isRSA:     false,
+		},
+		{
+			name:      "ML-DSA-65",
+			algorithm: bootstrapv1.EncryptionAlgorithmMLDSA65,
+			isRSA:     false,
+		},
+		{
+			name:      "ML-DSA-87",
+			algorithm: bootstrapv1.EncryptionAlgorithmMLDSA87,
+			isRSA:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			key, err := NewSigner(tt.algorithm)
+			g.Expect(err).ToNot(HaveOccurred())
+
+			cert, err := (&Config{
+				CommonName: "test-client",
+				Usages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			}).NewSignedCert(key, caCert, caKey)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(cert).ToNot(BeNil())
+
+			g.Expect(cert.KeyUsage & x509.KeyUsageDigitalSignature).ToNot(BeZero())
+			if tt.isRSA {
+				g.Expect(cert.KeyUsage & x509.KeyUsageKeyEncipherment).ToNot(BeZero())
+			} else {
+				g.Expect(cert.KeyUsage & x509.KeyUsageKeyEncipherment).To(BeZero())
+			}
 		})
 	}
 }

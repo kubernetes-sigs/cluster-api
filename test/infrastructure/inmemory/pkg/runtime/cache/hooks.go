@@ -22,13 +22,15 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func (c *cache) beforeCreate(_ string, obj client.Object, resourceVersion *uint64) {
 	now := time.Now().UTC()
 	obj.SetCreationTimestamp(metav1.Time{Time: now})
-	// TODO: UID
+	// Note: Like a real API server, always generate the UID, ignoring the one sent by the client.
+	obj.SetUID(uuid.NewUUID())
 	*resourceVersion++
 	obj.SetResourceVersion(fmt.Sprintf("%d", *resourceVersion))
 	obj.SetGeneration(1)
@@ -42,7 +44,9 @@ func (c *cache) beforeUpdate(_ string, oldObj, newObj client.Object, resourceVer
 	newObj.SetCreationTimestamp(oldObj.GetCreationTimestamp())
 	newObj.SetResourceVersion(oldObj.GetResourceVersion())
 	newObj.SetGeneration(oldObj.GetGeneration())
-	// TODO: UID
+	// Note: The UID is immutable and must be restored before comparing, otherwise an update from a client
+	// that doesn't send it would always look like a change.
+	newObj.SetUID(oldObj.GetUID())
 	if !oldObj.GetDeletionTimestamp().IsZero() {
 		newObj.SetDeletionTimestamp(oldObj.GetDeletionTimestamp())
 	}

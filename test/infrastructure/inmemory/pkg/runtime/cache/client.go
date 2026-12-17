@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/kind/pkg/errors"
 )
@@ -330,13 +331,13 @@ func (c *cache) Patch(resourceGroup string, obj client.Object, patch client.Patc
 	case types.MergePatchType:
 		changedJS, err = jsonpatch.MergePatch(originalObjJS, patchData)
 		if err != nil {
-			return apierrors.NewInternalError(err)
+			return apierrors.NewBadRequest(err.Error())
 		}
 	case types.StrategicMergePatchType:
 		// NOTE: we are treating StrategicMergePatch as MergePatch; it is an acceptable proxy for this use case.
 		changedJS, err = jsonpatch.MergePatch(originalObjJS, patchData)
 		if err != nil {
-			return apierrors.NewInternalError(err)
+			return apierrors.NewBadRequest(err.Error())
 		}
 	default:
 		return apierrors.NewBadRequest(fmt.Sprintf("patch of type %s is not supported", patch.Type()))
@@ -345,7 +346,10 @@ func (c *cache) Patch(resourceGroup string, obj client.Object, patch client.Patc
 	codecFactory := serializer.NewCodecFactory(c.scheme)
 	err = runtime.DecodeInto(codecFactory.UniversalDecoder(), changedJS, obj)
 	if err != nil {
-		return apierrors.NewInternalError(err)
+		// Note: Like the kube-apiserver, a patch that results in an object that cannot be decoded is an invalid request, not a bad request.
+		return apierrors.NewInvalid(schema.GroupKind{}, "", field.ErrorList{
+			field.Invalid(field.NewPath("patch"), string(changedJS), err.Error()),
+		})
 	}
 
 	return c.store(resourceGroup, obj, true)

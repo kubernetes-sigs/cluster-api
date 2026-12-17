@@ -158,7 +158,7 @@ var (
 
 // CoreOwnerReferenceAssertion maps Cluster API core types to functions which return an error if the passed
 // OwnerReferences aren't as expected.
-// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/tree/main/docs/book/src/reference/owner_references.md.
+// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/book/src/reference/api/owner-references.md.
 // That document should be updated if these references change.
 var CoreOwnerReferenceAssertion = map[string]func(types.NamespacedName, []metav1.OwnerReference) error{
 	extensionConfigKind: func(_ types.NamespacedName, owners []metav1.OwnerReference) error {
@@ -204,7 +204,7 @@ var (
 
 // ExpOwnerReferenceAssertions maps experimental types to functions which return an error if the passed OwnerReferences
 // aren't as expected.
-// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/tree/main/docs/book/src/reference/owner_references.md.
+// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/book/src/reference/api/owner-references.md.
 // That document should be updated if these references change.
 var ExpOwnerReferenceAssertions = map[string]func(types.NamespacedName, []metav1.OwnerReference) error{
 	clusterResourceSetKind: func(_ types.NamespacedName, owners []metav1.OwnerReference) error {
@@ -229,7 +229,7 @@ var (
 
 // KubernetesReferenceAssertions maps Kubernetes types to functions which return an error if the passed OwnerReferences
 // aren't as expected.
-// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/tree/main/docs/book/src/reference/owner_references.md.
+// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/book/src/reference/api/owner-references.md.
 // That document should be updated if these references change.
 var KubernetesReferenceAssertions = map[string]func(types.NamespacedName, []metav1.OwnerReference) error{
 	secretKind: func(_ types.NamespacedName, owners []metav1.OwnerReference) error {
@@ -254,7 +254,7 @@ var (
 
 // KubeadmControlPlaneOwnerReferenceAssertions maps Kubeadm control plane types to functions which return an error if the passed
 // OwnerReferences aren't as expected.
-// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/tree/main/docs/book/src/reference/owner_references.md.
+// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/book/src/reference/api/owner-references.md.
 // That document should be updated if these references change.
 // When topologyManaged is true, KubeadmControlPlane must be owned and controlled by a Cluster (controller: true).
 // When topologyManaged is false, KubeadmControlPlane is owned but not controlled by a Cluster (controller: false).
@@ -287,7 +287,7 @@ var (
 
 // KubeadmBootstrapOwnerReferenceAssertions maps KubeadmBootstrap types to functions which return an error if the passed OwnerReferences
 // aren't as expected.
-// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/tree/main/docs/book/src/reference/owner_references.md.
+// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/book/src/reference/api/owner-references.md.
 // That document should be updated if these references change.
 var KubeadmBootstrapOwnerReferenceAssertions = map[string]func(types.NamespacedName, []metav1.OwnerReference) error{
 	kubeadmConfigKind: func(_ types.NamespacedName, owners []metav1.OwnerReference) error {
@@ -314,7 +314,7 @@ var (
 
 // DevInfraOwnerReferenceAssertions maps Dev Infrastructure types to functions which return an error if the passed
 // OwnerReferences aren't as expected.
-// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/tree/main/docs/book/src/reference/owner_references.md.
+// Note: These relationships are documented in https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/book/src/reference/api/owner-references.md.
 // That document should be updated if these references change.
 // When topologyManaged is true, DevCluster must be owned and controlled by a Cluster (controller: true).
 // When topologyManaged is false, DevCluster is owned but not controlled by a Cluster (controller: false).

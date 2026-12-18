@@ -24,6 +24,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,23 +64,70 @@ type Helper struct {
 	SkipWaitForDeleteTimeoutSeconds int
 }
 
-// CordonNode cordons a Node.
+// CordonNode cordons a Node and excludes it from external load balancers.
 func (d *Helper) CordonNode(ctx context.Context, node *corev1.Node) error {
-	if node.Spec.Unschedulable {
-		// Node is already cordoned, nothing to do.
+	excludedFromLoadBalancers := isExcludedFromExternalLoadBalancers(node)
+	if node.Spec.Unschedulable && excludedFromLoadBalancers {
+		// Node is already cordoned and excluded, nothing to do.
 		return nil
 	}
 
 	log := ctrl.LoggerFrom(ctx)
-	log.Info("Cordoning Node")
-
 	patch := client.MergeFrom(node.DeepCopy())
-	node.Spec.Unschedulable = true
+
+	if !node.Spec.Unschedulable {
+		log.Info("Cordoning Node")
+		node.Spec.Unschedulable = true
+	}
+
+	// Note: The Node is only deleted after the infrastructure is gone, until then load balancers could still send traffic to it.
+	if !excludedFromLoadBalancers {
+		log.Info("Excluding Node from external load balancers")
+		setExcludeFromExternalLoadBalancersLabel(node)
+	}
+
 	if err := d.RemoteClient.Patch(ctx, node, patch); err != nil {
-		return pkgerrors.Wrapf(err, "failed to cordon Node")
+		return pkgerrors.Wrapf(err, "failed to cordon Node and exclude it from external load balancers")
 	}
 
 	return nil
+}
+
+// ExcludeNodeFromExternalLoadBalancers excludes a Node from external load balancers without cordoning it.
+func (d *Helper) ExcludeNodeFromExternalLoadBalancers(ctx context.Context, node *corev1.Node) error {
+	if isExcludedFromExternalLoadBalancers(node) {
+		// Node is already excluded, nothing to do.
+		return nil
+	}
+
+	log := ctrl.LoggerFrom(ctx)
+	log.Info("Excluding Node from external load balancers")
+
+	patch := client.MergeFrom(node.DeepCopy())
+	setExcludeFromExternalLoadBalancersLabel(node)
+	if err := d.RemoteClient.Patch(ctx, node, patch); err != nil {
+		return pkgerrors.Wrapf(err, "failed to exclude Node from external load balancers")
+	}
+
+	return nil
+}
+
+func setExcludeFromExternalLoadBalancersLabel(node *corev1.Node) {
+	if node.Labels == nil {
+		node.Labels = map[string]string{}
+	}
+	node.Labels[corev1.LabelNodeExcludeBalancers] = ""
+}
+
+// isExcludedFromExternalLoadBalancers returns true if the Node has the exclude label and its value is not false.
+// Note: This is aligned to the service controller in k8s.io/cloud-provider.
+func isExcludedFromExternalLoadBalancers(node *corev1.Node) bool {
+	value, ok := node.Labels[corev1.LabelNodeExcludeBalancers]
+	if !ok {
+		return false
+	}
+	excluded, err := strconv.ParseBool(value)
+	return err != nil || excluded
 }
 
 // GetPodsForEviction gets Pods running on a Node and then filters and returns them as PodDeleteList,

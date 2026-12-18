@@ -1669,7 +1669,7 @@ func TestDrainNode(t *testing.T) {
 			nodeName: "node-does-not-exist",
 		},
 		{
-			name:     "Node does exist, should be cordoned",
+			name:     "Node does exist, should be cordoned and excluded from external load balancers",
 			nodeName: "node-1",
 			node: &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1678,7 +1678,7 @@ func TestDrainNode(t *testing.T) {
 			},
 		},
 		{
-			name:     "Node does exist, should stay cordoned",
+			name:     "Node does exist, should stay cordoned and be excluded from external load balancers",
 			nodeName: "node-1",
 			node: &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1900,11 +1900,12 @@ func TestDrainNode(t *testing.T) {
 			g.Expect(s.deletingReason).To(Equal(tt.wantDeletingReason))
 			g.Expect(s.deletingMessage).To(Equal(tt.wantDeletingMessage))
 
-			// If there is a Node it should be cordoned.
+			// If there is a Node it should be cordoned and excluded from external load balancers.
 			if tt.node != nil {
 				gotNode := &corev1.Node{}
 				g.Expect(remoteClient.Get(ctx, client.ObjectKeyFromObject(tt.node), gotNode)).To(Succeed())
 				g.Expect(gotNode.Spec.Unschedulable).To(BeTrue())
+				g.Expect(gotNode.Labels).To(HaveKey(corev1.LabelNodeExcludeBalancers))
 			}
 
 			if tt.expectDeferNextReconcile == 0 {
@@ -4066,6 +4067,14 @@ func TestReconcileDelete(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	}
+	failPatchNode := interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*corev1.Node); ok {
+				return apierrors.NewForbidden(corev1.Resource("nodes"), obj.GetName(), errors.New("RBAC: access denied"))
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}
 	failListVolumeAttachments := interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, ok := list.(*storagev1.VolumeAttachmentList); ok {
@@ -4085,7 +4094,9 @@ func TestReconcileDelete(t *testing.T) {
 
 		// Inputs.
 		clusterDeleted         bool
+		clusterUnreachable     bool
 		annotations            map[string]string
+		nodeDrainTimeout       *int32
 		machineStatusDeletion  *clusterv1.MachineDeletionStatus
 		node                   *corev1.Node
 		remoteObjects          []client.Object
@@ -4104,6 +4115,7 @@ func TestReconcileDelete(t *testing.T) {
 		wantEvents                 []string
 		wantDeferNextReconcile     time.Duration
 		wantNodeCordoned           bool
+		wantNodeLBExcluded         bool
 		wantNodeDeleted            bool
 		wantInfraMachineDeleted    bool
 		wantBootstrapConfigDeleted bool
@@ -4136,6 +4148,7 @@ func TestReconcileDelete(t *testing.T) {
 			wantMachineStatusDeletion: &clusterv1.MachineDeletionStatus{NodeDrainStartTime: metav1.Time{Time: anyTime}},
 			wantDeferNextReconcile:    drainRetryInterval,
 			wantNodeCordoned:          true,
+			wantNodeLBExcluded:        true,
 		},
 		{
 			name:                      "Fail when draining the Node fails",
@@ -4167,6 +4180,7 @@ func TestReconcileDelete(t *testing.T) {
 			wantEvents:             []string{`Normal SuccessfulDrainNode success draining Machine's node "test"`},
 			wantDeferNextReconcile: waitForVolumeDetachRetryInterval,
 			wantNodeCordoned:       true,
+			wantNodeLBExcluded:     true,
 		},
 		{
 			name:                   "Fail when waiting for volume detach fails",
@@ -4183,7 +4197,8 @@ func TestReconcileDelete(t *testing.T) {
 				`Normal SuccessfulDrainNode success draining Machine's node "test"`,
 				`Warning FailedWaitForVolumeDetach error waiting for node volumes detaching, Machine's node "test": failed to list VolumeAttachments: volumeattachments.storage.k8s.io is forbidden: RBAC: access denied`,
 			},
-			wantNodeCordoned: true,
+			wantNodeCordoned:   true,
+			wantNodeLBExcluded: true,
 		},
 		{
 			name: "Wait for pre-terminate hooks",
@@ -4193,6 +4208,7 @@ func TestReconcileDelete(t *testing.T) {
 			wantDeletingReason:        clusterv1.MachineDeletingWaitingForPreTerminateHookReason,
 			wantDeletingMessage:       "Waiting for pre-terminate hooks to succeed (hooks: pre-terminate.delete.hook.machine.cluster.x-k8s.io)",
 			wantMachineStatusDeletion: &clusterv1.MachineDeletionStatus{WaitForPreTerminateHookStartTime: metav1.Time{Time: anyTime}},
+			wantNodeLBExcluded:        true,
 		},
 		{
 			name:                "Delete infra machine after drain and wait for volume detach are completed",
@@ -4208,6 +4224,7 @@ func TestReconcileDelete(t *testing.T) {
 				`Normal NodeVolumesDetached success waiting for node volumes detaching Machine's node "test"`,
 			},
 			wantNodeCordoned:        true,
+			wantNodeLBExcluded:      true,
 			wantInfraMachineDeleted: true,
 		},
 		{
@@ -4215,6 +4232,7 @@ func TestReconcileDelete(t *testing.T) {
 			infraMachine:        infraMachineDeleting,
 			wantDeletingReason:  clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
 			wantDeletingMessage: "Waiting for GenericInfrastructureMachine to be deleted",
+			wantNodeLBExcluded:  true,
 		},
 		{
 			name:                "Fail when deleting the infra machine fails",
@@ -4224,6 +4242,67 @@ func TestReconcileDelete(t *testing.T) {
 			wantErr:             `failed to delete GenericInfrastructureMachine "infra-config1" for Machine "test" in namespace "default": genericinfrastructuremachines.infrastructure.cluster.x-k8s.io "infra-config1" is forbidden: RBAC: access denied`,
 			wantDeletingReason:  clusterv1.MachineDeletingInternalErrorReason,
 			wantDeletingMessage: "Failed to delete GenericInfrastructureMachine, please check controller logs for errors",
+			wantNodeLBExcluded:  true,
+		},
+		{
+			name:                    "Exclude Node from load balancers if drain is excluded",
+			annotations:             excludeDrainAndVolumeDetach,
+			infraMachine:            infraMachine,
+			wantDeletingReason:      clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
+			wantDeletingMessage:     "Waiting for GenericInfrastructureMachine to be deleted",
+			wantNodeLBExcluded:      true,
+			wantInfraMachineDeleted: true,
+		},
+		{
+			name: "Exclude Node from load balancers if the drain timeout is exceeded",
+			annotations: map[string]string{
+				clusterv1.ExcludeWaitForNodeVolumeDetachAnnotation: "",
+			},
+			nodeDrainTimeout:          new(int32(60)),
+			machineStatusDeletion:     &clusterv1.MachineDeletionStatus{NodeDrainStartTime: metav1.Time{Time: nodeDrainStartTime}},
+			infraMachine:              infraMachine,
+			wantDeletingReason:        clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
+			wantDeletingMessage:       "Waiting for GenericInfrastructureMachine to be deleted",
+			wantMachineStatusDeletion: &clusterv1.MachineDeletionStatus{NodeDrainStartTime: metav1.Time{Time: anyTime}},
+			wantNodeLBExcluded:        true,
+			wantInfraMachineDeleted:   true,
+		},
+		{
+			name:                      "Exclude Node from load balancers if the pre-terminate hook already succeeded",
+			machineStatusDeletion:     &clusterv1.MachineDeletionStatus{WaitForPreTerminateHookStartTime: metav1.Time{Time: nodeDrainStartTime}},
+			infraMachine:              infraMachine,
+			wantDeletingReason:        clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
+			wantDeletingMessage:       "Waiting for GenericInfrastructureMachine to be deleted",
+			wantMachineStatusDeletion: &clusterv1.MachineDeletionStatus{WaitForPreTerminateHookStartTime: metav1.Time{Time: anyTime}},
+			wantNodeLBExcluded:        true,
+			wantInfraMachineDeleted:   true,
+		},
+		{
+			name:                    "Delete infra machine if drain is excluded and the workload cluster is unreachable",
+			annotations:             excludeDrainAndVolumeDetach,
+			clusterUnreachable:      true,
+			infraMachine:            infraMachine,
+			wantDeletingReason:      clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
+			wantDeletingMessage:     "Waiting for GenericInfrastructureMachine to be deleted",
+			wantInfraMachineDeleted: true,
+		},
+		{
+			name:                    "Delete infra machine if drain is excluded and getting the Node fails",
+			annotations:             excludeDrainAndVolumeDetach,
+			remoteInterceptorFuncs:  failGetNode,
+			infraMachine:            infraMachine,
+			wantDeletingReason:      clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
+			wantDeletingMessage:     "Waiting for GenericInfrastructureMachine to be deleted",
+			wantInfraMachineDeleted: true,
+		},
+		{
+			name:                    "Delete infra machine if drain is excluded and patching the Node fails",
+			annotations:             excludeDrainAndVolumeDetach,
+			remoteInterceptorFuncs:  failPatchNode,
+			infraMachine:            infraMachine,
+			wantDeletingReason:      clusterv1.MachineDeletingWaitingForInfrastructureDeletionReason,
+			wantDeletingMessage:     "Waiting for GenericInfrastructureMachine to be deleted",
+			wantInfraMachineDeleted: true,
 		},
 		{
 			name:                       "Delete bootstrap config if infra machine is not found",
@@ -4231,6 +4310,7 @@ func TestReconcileDelete(t *testing.T) {
 			wantDeletingReason:         clusterv1.MachineDeletingWaitingForBootstrapDeletionReason,
 			wantDeletingMessage:        "Waiting for GenericBootstrapConfig to be deleted",
 			wantBootstrapConfigDeleted: true,
+			wantNodeLBExcluded:         true,
 		},
 		{
 			name:                "Fail when deleting the bootstrap config fails",
@@ -4239,6 +4319,7 @@ func TestReconcileDelete(t *testing.T) {
 			wantErr:             `failed to delete GenericBootstrapConfig "bootstrap-config1" for Machine "test" in namespace "default": genericbootstrapconfigs.bootstrap.cluster.x-k8s.io "bootstrap-config1" is forbidden: RBAC: access denied`,
 			wantDeletingReason:  clusterv1.MachineDeletingInternalErrorReason,
 			wantDeletingMessage: "Failed to delete GenericBootstrapConfig, please check controller logs for errors",
+			wantNodeLBExcluded:  true,
 		},
 		{
 			name: "Complete deletion by deleting the Node and removing the finalizer, drain and volume detach are skipped if infra machine is not found",
@@ -4277,6 +4358,7 @@ func TestReconcileDelete(t *testing.T) {
 
 			m := testMachine.DeepCopy()
 			m.Annotations = tc.annotations
+			m.Spec.Deletion.NodeDrainTimeoutSeconds = tc.nodeDrainTimeout
 			if tc.machineStatusDeletion != nil {
 				m.Status.Deletion = tc.machineStatusDeletion.DeepCopy()
 			}
@@ -4328,13 +4410,18 @@ func TestReconcileDelete(t *testing.T) {
 				WithStatusSubresource(&clusterv1.Machine{}).
 				Build()
 
+			clusterCache := clustercache.NewFakeClusterCache(interceptor.NewClient(remoteClient, tc.remoteInterceptorFuncs), client.ObjectKeyFromObject(&testCluster))
+			if tc.clusterUnreachable {
+				clusterCache = clustercache.NewFakeEmptyClusterCache()
+			}
+
 			fc := capicontrollerutil.NewFakeController()
 			recorder := record.NewFakeRecorder(10)
 
 			r := &Reconciler{
 				// Note: The interceptors are only used by the Reconciler. The assertions below use the clients without interceptors.
 				Client:       interceptor.NewClient(fakeClient, tc.interceptorFuncs),
-				ClusterCache: clustercache.NewFakeClusterCache(interceptor.NewClient(remoteClient, tc.remoteInterceptorFuncs), client.ObjectKeyFromObject(&testCluster)),
+				ClusterCache: clusterCache,
 				controller:   fc,
 				recorder:     recorder,
 			}
@@ -4386,6 +4473,11 @@ func TestReconcileDelete(t *testing.T) {
 			} else {
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(gotNode.Spec.Unschedulable).To(Equal(tc.wantNodeCordoned))
+				if tc.wantNodeLBExcluded {
+					g.Expect(gotNode.Labels).To(HaveKey(corev1.LabelNodeExcludeBalancers))
+				} else {
+					g.Expect(gotNode.Labels).ToNot(HaveKey(corev1.LabelNodeExcludeBalancers))
+				}
 			}
 
 			if tc.infraMachine != nil {

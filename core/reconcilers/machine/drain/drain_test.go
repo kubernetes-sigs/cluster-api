@@ -40,19 +40,24 @@ import (
 
 func TestRunCordonOrUncordon(t *testing.T) {
 	tests := []struct {
-		name string
-		node *corev1.Node
+		name       string
+		node       *corev1.Node
+		wantLabels map[string]string
+		wantPatch  bool
 	}{
 		{
 			name: "Uncordoned Node should be cordoned",
 			node: &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: "node-1",
+					Name:   "node-1",
+					Labels: map[string]string{"foo": "bar"},
 				},
 				Spec: corev1.NodeSpec{
 					Unschedulable: false,
 				},
 			},
+			wantLabels: map[string]string{"foo": "bar", corev1.LabelNodeExcludeBalancers: ""},
+			wantPatch:  true,
 		},
 		{
 			name: "Cordoned Node should stay cordoned",
@@ -64,6 +69,48 @@ func TestRunCordonOrUncordon(t *testing.T) {
 					Unschedulable: true,
 				},
 			},
+			wantLabels: map[string]string{corev1.LabelNodeExcludeBalancers: ""},
+			wantPatch:  true,
+		},
+		{
+			name: "Cordoned and excluded Node should not be patched",
+			node: &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "node-1",
+					Labels: map[string]string{corev1.LabelNodeExcludeBalancers: ""},
+				},
+				Spec: corev1.NodeSpec{
+					Unschedulable: true,
+				},
+			},
+			wantLabels: map[string]string{corev1.LabelNodeExcludeBalancers: ""},
+		},
+		{
+			name: "Cordoned and excluded Node with label value true should not be patched",
+			node: &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "node-1",
+					Labels: map[string]string{corev1.LabelNodeExcludeBalancers: "true"},
+				},
+				Spec: corev1.NodeSpec{
+					Unschedulable: true,
+				},
+			},
+			wantLabels: map[string]string{corev1.LabelNodeExcludeBalancers: "true"},
+		},
+		{
+			name: "Cordoned Node with label value false should be excluded",
+			node: &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "node-1",
+					Labels: map[string]string{corev1.LabelNodeExcludeBalancers: "false"},
+				},
+				Spec: corev1.NodeSpec{
+					Unschedulable: true,
+				},
+			},
+			wantLabels: map[string]string{corev1.LabelNodeExcludeBalancers: ""},
+			wantPatch:  true,
 		},
 	}
 
@@ -71,7 +118,13 @@ func TestRunCordonOrUncordon(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			fakeClient := fake.NewClientBuilder().WithObjects(tt.node).Build()
+			patched := false
+			fakeClient := fake.NewClientBuilder().WithObjects(tt.node).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					patched = true
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			}).Build()
 
 			drainer := &Helper{
 				RemoteClient: fakeClient,
@@ -82,6 +135,56 @@ func TestRunCordonOrUncordon(t *testing.T) {
 			gotNode := tt.node.DeepCopy()
 			g.Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(gotNode), gotNode)).To(Succeed())
 			g.Expect(gotNode.Spec.Unschedulable).To(BeTrue())
+			g.Expect(gotNode.Labels).To(Equal(tt.wantLabels))
+			g.Expect(patched).To(Equal(tt.wantPatch))
+		})
+	}
+}
+
+func TestExcludeNodeFromExternalLoadBalancers(t *testing.T) {
+	tests := []struct {
+		name       string
+		labels     map[string]string
+		wantLabels map[string]string
+		wantPatch  bool
+	}{
+		{
+			name:       "Node should be excluded",
+			wantLabels: map[string]string{corev1.LabelNodeExcludeBalancers: ""},
+			wantPatch:  true,
+		},
+		{
+			name:       "Node already excluded should not be patched",
+			labels:     map[string]string{corev1.LabelNodeExcludeBalancers: "true"},
+			wantLabels: map[string]string{corev1.LabelNodeExcludeBalancers: "true"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", Labels: tt.labels}}
+
+			patched := false
+			fakeClient := fake.NewClientBuilder().WithObjects(node).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					patched = true
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			}).Build()
+
+			drainer := &Helper{
+				RemoteClient: fakeClient,
+			}
+
+			g.Expect(drainer.ExcludeNodeFromExternalLoadBalancers(context.Background(), node)).To(Succeed())
+
+			gotNode := &corev1.Node{}
+			g.Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(node), gotNode)).To(Succeed())
+			g.Expect(gotNode.Spec.Unschedulable).To(BeFalse())
+			g.Expect(gotNode.Labels).To(Equal(tt.wantLabels))
+			g.Expect(patched).To(Equal(tt.wantPatch))
 		})
 	}
 }

@@ -562,6 +562,9 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, s *scope) (ctrl.Result
 
 			v1beta1conditions.MarkTrue(m, clusterv1.DrainingSucceededV1Beta1Condition)
 			r.recorder.Eventf(m, corev1.EventTypeNormal, "SuccessfulDrainNode", "success draining Machine's node %q", m.Status.NodeRef.Name)
+		} else {
+			// Note: If the Node is drained, it is already excluded when it is cordoned.
+			r.excludeNodeFromExternalLoadBalancers(ctx, s)
 		}
 
 		// After node draining is completed, and if isNodeVolumeDetachingAllowed returns True, make sure all
@@ -979,6 +982,34 @@ func (r *Reconciler) drainNode(ctx context.Context, s *scope) (ctrl.Result, erro
 		"podsToWaitCompletedLater", drain.PodListToString(evictionResult.PodsToWaitCompletedLater, 5),
 	)
 	return ctrl.Result{RequeueAfter: drainRetryInterval}, nil
+}
+
+// excludeNodeFromExternalLoadBalancers excludes the Node from external load balancers if drain is skipped.
+// Note: This is best-effort, errors are logged but not returned to ensure Machines are deleted even if the Node cannot be patched.
+func (r *Reconciler) excludeNodeFromExternalLoadBalancers(ctx context.Context, s *scope) {
+	nodeName := s.machine.Status.NodeRef.Name
+
+	log := ctrl.LoggerFrom(ctx, "Node", klog.KRef("", nodeName))
+	ctx = ctrl.LoggerInto(ctx, log)
+
+	remoteClient, err := r.ClusterCache.GetClient(ctx, util.ObjectKey(s.cluster))
+	if err != nil {
+		log.Error(err, "Failed to get cluster client while excluding Node from external load balancers")
+		return
+	}
+
+	node := &corev1.Node{}
+	if err := remoteClient.Get(ctx, client.ObjectKey{Name: nodeName}, node); err != nil {
+		if !apierrors.IsNotFound(err) {
+			log.Error(err, "Failed to get Node while excluding it from external load balancers")
+		}
+		return
+	}
+
+	drainer := &drain.Helper{RemoteClient: remoteClient}
+	if err := drainer.ExcludeNodeFromExternalLoadBalancers(ctx, node); err != nil && !apierrors.IsNotFound(err) {
+		log.Error(err, "Failed to patch Node while deleting Machine")
+	}
 }
 
 // shouldWaitForNodeVolumes returns true if node status still have volumes attached and the node is reachable

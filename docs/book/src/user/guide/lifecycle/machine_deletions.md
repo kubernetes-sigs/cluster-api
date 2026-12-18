@@ -46,6 +46,10 @@ Node drain can be broken down into the following phases:
 * Node is cordoned (i.e. the `Node.spec.unschedulable` field is set, which leads to the `node.kubernetes.io/unschedulable:NoSchedule` taint being added to the Node)
   * This prevents that Pods that already have been evicted are rescheduled to the same Node. Please only tolerate this taint 
     if you know what you are doing! Otherwise it can happen that the Machine controller is stuck continuously evicting the same Pods. 
+* Node is excluded from external load balancers (i.e. the `node.kubernetes.io/exclude-from-external-load-balancers` label is added to the Node)
+  * This allows load balancers to stop sending traffic to the Node before the infrastructure is deleted. Cluster API does not wait until
+    the load balancers are updated, a pre-terminate hook can be used if this is required.
+  * Note: The label is also added if drain is skipped, but errors are only logged in that case. It is not added if the entire Cluster is being deleted.
 * Machine controller calculates the list of Pods that have to be drained from the Node. Pods can be categorized as follows:
   * Pods that are skipped/ignored during drain: 
     * Pods belonging to an existing DaemonSet (orphaned DaemonSet Pods have to be evicted as well)

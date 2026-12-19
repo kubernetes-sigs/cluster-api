@@ -79,5 +79,13 @@ spec:
 > If a cluster is using a [ClusterClass], direct changes to the metadata in the `MachineDeployment`
 > resources will be overridden with the corresponding metadata from the `Cluster` resource.
 
+## Failure domains
+
+When using one `MachineDeployment` per failure domain, each `MachineDeployment` is a separate node group.
+The Cluster Autoscaler manages scaling of these node groups and can be configured to balance similar
+node groups across failure domains. See the
+[Cluster Autoscaler documentation](https://github.com/kubernetes/autoscaler/tree/master/cluster-autoscaler)
+for details.
+
 [Scaling Replicas]: ./scaling.md
 [ClusterClass]: ../configuration/cluster-class/index.md

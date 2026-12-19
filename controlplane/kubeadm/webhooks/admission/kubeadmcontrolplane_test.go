@@ -131,7 +131,7 @@ func TestKubeadmControlPlaneValidateCreate(t *testing.T) {
 		ClusterConfiguration: bootstrapv1.ClusterConfiguration{
 			Etcd: bootstrapv1.Etcd{
 				External: bootstrapv1.ExternalEtcd{
-					Endpoints: []string{"1.2.3.4"},
+					Endpoints: []string{"https://1.2.3.4:2379"},
 				},
 			},
 		},
@@ -683,7 +683,7 @@ func TestKubeadmControlPlaneValidateUpdate(t *testing.T) {
 	beforeExternalEtcdCluster.Spec.KubeadmConfigSpec.ClusterConfiguration = bootstrapv1.ClusterConfiguration{
 		Etcd: bootstrapv1.Etcd{
 			External: bootstrapv1.ExternalEtcd{
-				Endpoints: []string{"127.0.0.1"},
+				Endpoints: []string{"https://127.0.0.1:2379"},
 			},
 		},
 	}
@@ -701,7 +701,7 @@ func TestKubeadmControlPlaneValidateUpdate(t *testing.T) {
 	afterInvalidEtcdCluster := beforeInvalidEtcdCluster.DeepCopy()
 	afterInvalidEtcdCluster.Spec.KubeadmConfigSpec.ClusterConfiguration.Etcd = bootstrapv1.Etcd{
 		External: bootstrapv1.ExternalEtcd{
-			Endpoints: []string{"127.0.0.1"},
+			Endpoints: []string{"https://127.0.0.1:2379"},
 		},
 	}
 

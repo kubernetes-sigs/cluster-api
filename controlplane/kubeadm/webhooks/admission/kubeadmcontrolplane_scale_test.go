@@ -127,7 +127,7 @@ func TestKubeadmControlPlaneValidateScale(t *testing.T) {
 	kcpExternalEtcd := kcpManagedEtcd.DeepCopy()
 	kcpExternalEtcd.Name = "kcp-external-etcd"
 	kcpExternalEtcd.Spec.KubeadmConfigSpec.ClusterConfiguration.Etcd.External = bootstrapv1.ExternalEtcd{
-		Endpoints: []string{"1.2.3.4"},
+		Endpoints: []string{"https://1.2.3.4:2379"},
 	}
 
 	tests := []struct {

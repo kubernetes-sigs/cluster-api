@@ -2044,7 +2044,7 @@ func TestReconcileMachinePoolScaleToFromZero(t *testing.T) {
 		machinepool.Spec.Replicas = ptr.To[int32](0)
 
 		// set nodeRefs to one instance
-		machinepool.Status.NodeRefs = []corev1.ObjectReference{{Kind: "Node", Name: "machinepool-test-node"}}
+		machinepool.Status.NodeRefs = []corev1.ObjectReference{{Kind: "Node", Name: node.Name, UID: node.UID}}
 
 		// set infra providerIDList
 		err = unstructured.SetNestedStringSlice(infraConfig.Object, []string{"test://machinepool-test-node"}, "spec", "providerIDList")
@@ -2118,7 +2118,7 @@ func TestReconcileMachinePoolScaleToFromZero(t *testing.T) {
 		machinepool.Spec.Replicas = ptr.To[int32](0)
 
 		// set nodeRefs to one instance
-		machinepool.Status.NodeRefs = []corev1.ObjectReference{{Kind: "Node", Name: "machinepool-test-node"}}
+		machinepool.Status.NodeRefs = []corev1.ObjectReference{{Kind: "Node", Name: node.Name, UID: node.UID}}
 
 		// set infra replicas
 		err = unstructured.SetNestedField(infraConfig.Object, int64(0), "status", "replicas")

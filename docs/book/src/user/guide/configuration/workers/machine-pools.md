@@ -114,7 +114,35 @@ The following Cluster API infrastructure providers have implemented support for 
 
 Providers may support the deletion of single machine pool `Machine` objects. That allows, for example, using `MachineHealthCheck` to remediate machines that became unhealthy (requires [this PR](https://github.com/kubernetes-sigs/cluster-api/pull/11392) to be merged and released).
 
+## Failure domains
+
+MachinePools defer placement to underlying infrastructure; check your infrastructure provider's documentation
+for how it uses `spec.failureDomains` in MachinePools.
+
+If you are using [ClusterClass], a MachinePool class can set a default list, and each MachinePool in
+`Cluster.spec.topology.workers.machinePools` can override it.
+
+```yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachinePool
+metadata:
+  name: my-cluster-mp-0
+spec:
+  clusterName: my-cluster
+  replicas: 6
+  # List of failure domains passed to the infrastructure provider.
+  failureDomains:
+  - zone-a
+  - zone-b
+  - zone-c
+  template:
+    spec:
+      # Bootstrap, infrastructure and version fields are omitted.
+```
+
 ## Additional Resources
 
 - **Design Document**: [MachinePool CAEP](https://github.com/kubernetes-sigs/cluster-api/blob/main/docs/proposals/20190919-machinepool-api.md)
 - **Developer Documentation**: [MachinePool Controller](../../../../developer/core/controllers/machine-pool.md)
+
+[ClusterClass]: ../cluster-class/index.md

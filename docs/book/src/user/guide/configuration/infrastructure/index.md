@@ -63,6 +63,35 @@ See documentation for the specific infrastructure provider for more details.
 >
 > [ClusterClass] users can configure infrastructure directly from the Cluster object. See [Cluster Creation].
 
+## Failure domains
+
+A failure domain is a part of the infrastructure that can fail independently of other parts, such as a cloud
+availability zone. What exactly a failure domain is depends on the infrastructure provider.
+
+Cluster API does not create failure domains. An infrastructure provider that supports failure domains reports them in the status of its InfraCluster resource
+(for example, `OpenStackCluster`). Cluster API exposes them through `Cluster.status.failureDomains`:
+
+```yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: my-cluster
+status:
+  failureDomains:
+    - name: zone-a
+      # Allows control plane Machines in this failure domain (defaults to false if unset).
+      controlPlane: true
+    - name: zone-b
+      controlPlane: true
+    - name: zone-c
+      controlPlane: true
+    - name: zone-d
+      controlPlane: false
+      # Optional free-form map for provider-specific metadata (not read by core Cluster API).
+      attributes:
+        example-key: example-value
+```
+
 [Required configuration for common providers]: ../../../quick-start.md#required-configuration-for-common-providers
 [ClusterClass]: ../cluster-class/index.md
 [Cluster Creation]: ../create-cluster/index.md

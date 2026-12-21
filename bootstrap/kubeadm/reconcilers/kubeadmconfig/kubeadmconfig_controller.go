@@ -1080,7 +1080,7 @@ func (r *Reconciler) resolveFiles(ctx context.Context, cfg *bootstrapv1.KubeadmC
 		collected = append(collected, in)
 	}
 
-	// Only templates need the control plane version, and CABPK's RBAC can read only KubeadmControlPlane objects.
+	// Only templates need the control plane, and CABPK may not be allowed to read it.
 	if !slices.ContainsFunc(collected, func(f bootstrapv1.File) bool { return f.ContentFormat == bootstrapv1.FileContentFormatTemplate }) {
 		return collected, nil
 	}

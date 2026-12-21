@@ -367,7 +367,7 @@ generate-manifests-kubeadm-bootstrap: $(CONTROLLER_GEN) ## Generate manifests e.
 		paths=./bootstrap/kubeadm/reconcilers/... \
 		paths=./bootstrap/kubeadm/webhooks/... \
 		crd:omitToolVersion=true \
-		rbac:roleName=manager-role \
+		rbac:roleName=base-manager-role \
 		output:crd:dir=./bootstrap/kubeadm/config/crd/bases \
 		output:rbac:dir=./bootstrap/kubeadm/config/rbac \
 		output:webhook:dir=./bootstrap/kubeadm/config/webhook \

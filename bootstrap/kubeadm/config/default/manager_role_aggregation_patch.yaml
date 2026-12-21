@@ -1,0 +1,6 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: base-manager-role
+  labels:
+    kubeadm.bootstrap.cluster.x-k8s.io/aggregate-to-manager: "true"

@@ -411,7 +411,7 @@ func TestGenerateTemplate(t *testing.T) {
 				Kind:    "CustomKind",
 			},
 			expectedLabels:      map[string]string{clusterv1.ClusterNameLabel: testClusterName},
-			expectedAnnotations: map[string]string{}, // No annotations
+			expectedAnnotations: nil, // No annotations, the field must not be set (not even as an empty map).
 			expectedSpec:        map[string]any{"hello": "world"},
 		},
 	}

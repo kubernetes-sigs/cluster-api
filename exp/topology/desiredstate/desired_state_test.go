@@ -3635,6 +3635,23 @@ func TestTemplateToTemplate(t *testing.T) {
 			obj:               obj,
 		})
 	})
+	t.Run("Does not set annotations if there are none (inline templates)", func(t *testing.T) {
+		g := NewWithT(t)
+		inlineTemplate := template.DeepCopy()
+		inlineTemplate.SetAnnotations(nil)
+
+		obj, err := templateToTemplate(templateToInput{
+			template:      inlineTemplate,
+			cluster:       cluster,
+			nameGenerator: topologynames.SimpleNameGenerator(cluster.Name),
+		})
+		g.Expect(err).ToNot(HaveOccurred())
+
+		// Note: annotations: {} would make server side apply own an empty f:annotations, which is detected as a diff on every reconcile.
+		_, found, err := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "annotations")
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(found).To(BeFalse())
+	})
 }
 
 type assertTemplateInput struct {

@@ -228,6 +228,13 @@ func GenerateTemplate(in *GenerateTemplateInput) (*unstructured.Unstructured, er
 	default:
 		return nil, errors.New("failed to generate template, if set, exactly one of TemplateRef or TemplateName & TemplateGroupKind must be set")
 	}
+	// Note: Intentionally leave the field unset if there are no annotations (e.g. ClusterClass inline templates).
+	// At json level annotations: {} is different from no field, which is what is stored in etcd given that the field
+	// is omitempty. An empty map would make server side apply own an empty f:annotations, which is then
+	// detected as a diff on every reconcile of the topology controller.
+	if len(annotations) == 0 {
+		annotations = nil
+	}
 	to.SetAnnotations(annotations)
 
 	// Set labels.

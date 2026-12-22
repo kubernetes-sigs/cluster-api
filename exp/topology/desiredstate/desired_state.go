@@ -1666,6 +1666,13 @@ func templateToTemplate(in templateToInput) (*unstructured.Unstructured, error) 
 		annotations[clusterv1.TemplateClonedFromGroupKindAnnotation] = in.templateClonedFromRef.GroupVersionKind().GroupKind().String()
 	}
 	delete(annotations, corev1.LastAppliedConfigAnnotation)
+	// Note: Intentionally leave the field unset if there are no annotations (e.g. ClusterClass inline templates).
+	// At json level annotations: {} is different from no field, which is what is stored in etcd given that the field
+	// is omitempty. An empty map would make server side apply own an empty f:annotations, which is then
+	// detected as a diff on every reconcile of the topology controller.
+	if len(annotations) == 0 {
+		annotations = nil
+	}
 	template.SetAnnotations(annotations)
 
 	// Set the owner reference.

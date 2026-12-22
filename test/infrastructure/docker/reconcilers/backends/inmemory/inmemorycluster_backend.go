@@ -64,6 +64,9 @@ func (r *ClusterBackendReconciler) ReconcileNormal(ctx context.Context, cluster 
 	listenerName := klog.KObj(cluster).String()
 
 	// Store the resource group used by this inMemoryCluster.
+	if inMemoryCluster.Annotations == nil {
+		inMemoryCluster.Annotations = map[string]string{}
+	}
 	inMemoryCluster.Annotations[infrav1.ListenerAnnotationName] = listenerName
 
 	// Create a resource group for all the in memory resources belonging the workload cluster;

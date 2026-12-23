@@ -639,9 +639,9 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 			recorder:     record.NewFakeRecorder(32),
 		}
 
-		// Desired replicas stay above zero. The provider has reported that every
-		// instance is gone: an empty ProviderIDList and status.replicas == 0.
-		// Previously this returned before deleteRetiredNodes because spec.replicas != 0.
+		// The pool still asks for two machines, but the provider has finished
+		// provisioning and reports that none are running. Leftover node
+		// references should be retired.
 		mp := &clusterv1.MachinePool{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "machinepool-1",
@@ -649,14 +649,14 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 			},
 			Spec: clusterv1.MachinePoolSpec{
 				ClusterName:    cluster.Name,
-				Replicas:       ptr.To[int32](2),
+				Replicas:       ptr.To[int32](2), // Desired count remains non-zero.
 				ProviderIDList: []string{},
 			},
 			Status: clusterv1.MachinePoolStatus{
 				Initialization: clusterv1.MachinePoolInitializationStatus{
-					InfrastructureProvisioned: ptr.To(true),
+					InfrastructureProvisioned: new(true),
 				},
-				Replicas: ptr.To[int32](0),
+				Replicas: ptr.To[int32](0), // Provider reports no running instances.
 				NodeRefs: nodeRefs,
 				Deprecated: &clusterv1.MachinePoolDeprecatedStatus{
 					V1Beta1: &clusterv1.MachinePoolV1Beta1DeprecatedStatus{
@@ -681,7 +681,7 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 			err := workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})
 			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "retired Node %s should be deleted", node.Name)
 		}
-		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: unrelatedNode.Name}, &corev1.Node{})).To(Succeed())
+		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: unrelatedNode.Name}, &corev1.Node{})).To(Succeed(), "unrelated node must not be touched")
 
 		r.reconcilePhase(mp)
 		g.Expect(mp.Status.GetTypedPhase()).To(Equal(clusterv1.MachinePoolPhaseScalingUp))
@@ -690,8 +690,7 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 	t.Run("is a no-op when providerIDList and nodeRefs are empty", func(t *testing.T) {
 		g := NewWithT(t)
 
-		// spec.replicas is still set, which is the case the previous guard treated as
-		// "ProviderIDs are not ready yet". With no NodeRefs there is nothing to retire.
+		// The pool still wants machines, but no nodes have been recorded yet.
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "preexisting-node",
@@ -725,14 +724,12 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 		res, err := r.reconcileNodeRefs(ctx, &scope{
 			cluster:     cluster,
 			machinePool: mp,
-			// A nil nodeRefMap skips the "already reconciled" return so this case
-			// reaches the empty ProviderIDList guard.
 		})
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(res).To(Equal(ctrl.Result{}))
 		g.Expect(mp.Status.NodeRefs).To(BeEmpty())
 		g.Expect(mp.Status.Deprecated).To(BeNil())
-		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})).To(Succeed())
+		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})).To(Succeed(), "preexisting node must not be touched")
 	})
 
 	t.Run("keeps nodeRefs when infrastructure is not provisioned", func(t *testing.T) {
@@ -779,7 +776,7 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(res).To(Equal(ctrl.Result{}))
 		g.Expect(mp.Status.NodeRefs).To(Equal(nodeRefs))
-		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})).To(Succeed())
+		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})).To(Succeed(), "node must not be deleted while infrastructure is not provisioned")
 	})
 
 	t.Run("keeps nodeRefs when instances exist but provider IDs are empty", func(t *testing.T) {
@@ -816,7 +813,7 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 			},
 			Status: clusterv1.MachinePoolStatus{
 				Initialization: clusterv1.MachinePoolInitializationStatus{
-					InfrastructureProvisioned: ptr.To(true),
+					InfrastructureProvisioned: new(true),
 				},
 				Replicas: ptr.To[int32](1),
 				NodeRefs: nodeRefs,
@@ -830,6 +827,6 @@ func TestReconcileNodeRefsEmptyProviderIDList(t *testing.T) {
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(res).To(Equal(ctrl.Result{}))
 		g.Expect(mp.Status.NodeRefs).To(Equal(nodeRefs))
-		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})).To(Succeed())
+		g.Expect(workloadClient.Get(ctx, client.ObjectKey{Name: node.Name}, &corev1.Node{})).To(Succeed(), "node must not be deleted while instances still exist")
 	})
 }

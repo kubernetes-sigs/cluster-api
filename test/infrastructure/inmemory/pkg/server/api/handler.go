@@ -262,7 +262,7 @@ func (h *apiServerHandler) apisDiscovery(req *restful.Request, resp *restful.Res
 			return
 		}
 
-		_ = resp.WriteErrorString(http.StatusInternalServerError, fmt.Sprintf("discovery info not defined for %s/%s", req.PathParameter("group"), req.PathParameter("version")))
+		writeError(resp, notFoundError(fmt.Sprintf("discovery info not defined for %s/%s", req.PathParameter("group"), req.PathParameter("version"))))
 		return
 	}
 
@@ -288,7 +288,7 @@ func (h *apiServerHandler) apiV1Create(req *restful.Request, resp *restful.Respo
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -305,7 +305,7 @@ func (h *apiServerHandler) apiV1Create(req *restful.Request, resp *restful.Respo
 
 	codecFactory := serializer.NewCodecFactory(h.manager.GetScheme())
 	if err := runtime.DecodeInto(codecFactory.UniversalDecoder(), objData, newObj); err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, apierrors.NewBadRequest(err.Error()))
 		return
 	}
 
@@ -314,11 +314,7 @@ func (h *apiServerHandler) apiV1Create(req *restful.Request, resp *restful.Respo
 	// TODO: consider check vs enforce for namespace on the object - namespace on the request path
 	obj.SetNamespace(req.PathParameter("namespace"))
 	if err := inmemoryClient.Create(ctx, obj); err != nil {
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 	if err := resp.WriteEntity(obj); err != nil {
@@ -343,7 +339,7 @@ func (h *apiServerHandler) apiV1List(req *restful.Request, resp *restful.Respons
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -351,11 +347,7 @@ func (h *apiServerHandler) apiV1List(req *restful.Request, resp *restful.Respons
 
 	list, err := h.v1List(ctx, req, *gvk, inmemoryClient)
 	if err != nil {
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -408,7 +400,7 @@ func (h *apiServerHandler) apiV1Watch(req *restful.Request, resp *restful.Respon
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -438,7 +430,7 @@ func (h *apiServerHandler) apiV1Get(req *restful.Request, resp *restful.Response
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -450,11 +442,7 @@ func (h *apiServerHandler) apiV1Get(req *restful.Request, resp *restful.Response
 	obj.SetNamespace(req.PathParameter("namespace"))
 
 	if err := inmemoryClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 	if err := resp.WriteEntity(obj); err != nil {
@@ -479,7 +467,7 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -496,7 +484,7 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 
 	codecFactory := serializer.NewCodecFactory(h.manager.GetScheme())
 	if err := runtime.DecodeInto(codecFactory.UniversalDecoder(), objData, newObj); err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, apierrors.NewBadRequest(err.Error()))
 		return
 	}
 
@@ -505,11 +493,7 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 	// TODO: consider check vs enforce for namespace on the object - namespace on the request path
 	obj.SetNamespace(req.PathParameter("namespace"))
 	if err := inmemoryClient.Update(ctx, obj); err != nil {
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 	if err := resp.WriteEntity(obj); err != nil {
@@ -534,7 +518,7 @@ func (h *apiServerHandler) apiV1Patch(req *restful.Request, resp *restful.Respon
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -554,15 +538,11 @@ func (h *apiServerHandler) apiV1Patch(req *restful.Request, resp *restful.Respon
 	obj.SetNamespace(req.PathParameter("namespace"))
 
 	if err := inmemoryClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 	if err := inmemoryClient.Patch(ctx, obj, patch); err != nil {
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 	if err := resp.WriteEntity(obj); err != nil {
@@ -587,7 +567,7 @@ func (h *apiServerHandler) apiV1Delete(req *restful.Request, resp *restful.Respo
 	// Maps the requested resource to a gvk.
 	gvk, err := requestToGVK(req)
 	if err != nil {
-		_ = resp.WriteErrorString(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -599,11 +579,7 @@ func (h *apiServerHandler) apiV1Delete(req *restful.Request, resp *restful.Respo
 	obj.SetNamespace(req.PathParameter("namespace"))
 
 	if err := inmemoryClient.Delete(ctx, obj); err != nil {
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -620,11 +596,7 @@ func (h *apiServerHandler) apiV1Delete(req *restful.Request, resp *restful.Respo
 			})
 			return
 		}
-		if status, ok := err.(apierrors.APIStatus); ok || errors.As(err, &status) {
-			_ = resp.WriteHeaderAndEntity(int(status.Status().Code), status)
-			return
-		}
-		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		writeError(resp, err)
 		return
 	}
 
@@ -716,10 +688,36 @@ func (h *apiServerHandler) healthz(_ *restful.Request, resp *restful.Response) {
 	resp.WriteHeader(http.StatusOK)
 }
 
+// writeError writes err like a real API server does: errors carrying an API status are written as a Status object
+// with the matching HTTP status code, any other error is an internal server error.
+func writeError(resp *restful.Response, err error) {
+	var apiStatus apierrors.APIStatus
+	if !errors.As(err, &apiStatus) {
+		_ = resp.WriteHeaderAndEntity(http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	status := apiStatus.Status()
+	// Note: clients decode the body as a Status only if it carries the type information.
+	status.APIVersion = "v1"
+	status.Kind = "Status"
+	_ = resp.WriteHeaderAndEntity(int(status.Code), &status)
+}
+
+// notFoundError is returned when the request targets a resource the fake API server doesn't serve.
+func notFoundError(message string) error {
+	return &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Code:    http.StatusNotFound,
+		Reason:  metav1.StatusReasonNotFound,
+		Message: message,
+	}}
+}
+
 func requestToGVK(req *restful.Request) (*schema.GroupVersionKind, error) {
 	resourceList := getAPIResourceList(req)
 	if resourceList == nil {
-		return nil, fmt.Errorf("no APIResourceList defined for %s", req.PathParameters())
+		return nil, notFoundError(fmt.Sprintf("no APIResourceList defined for %s", req.PathParameters()))
 	}
 	gv, err := schema.ParseGroupVersion(resourceList.GroupVersion)
 	if err != nil {
@@ -733,7 +731,7 @@ func requestToGVK(req *restful.Request) (*schema.GroupVersionKind, error) {
 			return &gvk, nil
 		}
 	}
-	return nil, fmt.Errorf("resource %s is not defined in the APIResourceList for %s", resource, req.PathParameters())
+	return nil, notFoundError(fmt.Sprintf("resource %s is not defined in the APIResourceList for %s", resource, req.PathParameters()))
 }
 
 func getAPIResourceList(req *restful.Request) *metav1.APIResourceList {

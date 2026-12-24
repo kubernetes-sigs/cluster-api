@@ -100,8 +100,16 @@ func (r *Reconciler) reconcileNodeRefs(ctx context.Context, s *scope) (ctrl.Resu
 		}
 	}
 
-	// Check that the MachinePool has valid ProviderIDList.
-	if len(mp.Spec.ProviderIDList) == 0 && (mp.Spec.Replicas == nil || *mp.Spec.Replicas != 0) {
+	// An empty provider ID list normally means the infrastructure provider has not
+	// populated instance IDs yet, so existing node references are left untouched.
+	// Once provisioning has finished and the provider reports zero running instances,
+	// any remaining node references are stale and should be removed.
+	providerReportedNoInstances := len(mp.Status.NodeRefs) > 0 &&
+		ptr.Deref(mp.Status.Initialization.InfrastructureProvisioned, false) &&
+		ptr.Deref(mp.Status.Replicas, 0) == 0
+	if len(mp.Spec.ProviderIDList) == 0 &&
+		(mp.Spec.Replicas == nil || *mp.Spec.Replicas != 0) &&
+		!providerReportedNoInstances {
 		log.V(2).Info("MachinePool doesn't have any ProviderIDs yet")
 		return ctrl.Result{}, nil
 	}

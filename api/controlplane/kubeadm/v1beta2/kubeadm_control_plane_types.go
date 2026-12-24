@@ -96,6 +96,9 @@ const (
 
 	// KubeadmControlPlaneNotAvailableReason surfaces when the KubeadmControlPlane is not available.
 	KubeadmControlPlaneNotAvailableReason = clusterv1.NotAvailableReason
+
+	// KubeadmControlPlaneInternalErrorReason surfaces unexpected error when computing the Available condition.
+	KubeadmControlPlaneInternalErrorReason = clusterv1.InternalErrorReason
 )
 
 // KubeadmControlPlane's Initialized condition and corresponding reasons.

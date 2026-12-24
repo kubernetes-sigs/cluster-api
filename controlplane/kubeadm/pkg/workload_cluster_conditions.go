@@ -493,7 +493,7 @@ func (w *Workload) UpdateStaticPodConditions(ctx context.Context, controlPlane *
 				Type:    controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsSetCondition,
 				Status:  metav1.ConditionUnknown,
 				Reason:  controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsInspectionFailedReason,
-				Message: "Failed to get the Node",
+				Message: fmt.Sprintf("Failed to get the Node: %s", err.Error()),
 			})
 			for _, condition := range allMachinePodConditions {
 				conditions.Set(machine, metav1.Condition{

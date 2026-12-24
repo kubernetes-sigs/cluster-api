@@ -123,6 +123,9 @@ type PreflightCheckResults struct {
 	EtcdClusterNotHealthy bool
 	// TopologyVersionMismatch reports true if preflight check detected that the Cluster's topology version does not match the control plane's version
 	TopologyVersionMismatch bool
+	// WaitingForConnection reports true if operations are waiting for the connection to the workload cluster.
+	// Note: In this case the preflight checks are not run, so all the other fields are false.
+	WaitingForConnection bool
 }
 
 // CanUpdateMachineResults contains description about CanUpdateMachine results blocking rollout progress.

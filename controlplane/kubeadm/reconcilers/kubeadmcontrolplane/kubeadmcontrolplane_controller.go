@@ -81,6 +81,12 @@ const (
 
 	// logRateLimitInterval is the interval at which log lines repeated on every reconcile while waiting for something are logged.
 	logRateLimitInterval = time.Minute
+
+	// connectionNotEstablishedYetReason, healthProbesFailingReason and connectionDownReason are the reasons why KCP
+	// is waiting for the connection to the workload cluster; they are used as values of waitingForConnectionKey.
+	connectionNotEstablishedYetReason = "ConnectionNotEstablishedYet"
+	healthProbesFailingReason         = "HealthProbesFailing"
+	connectionDownReason              = "ConnectionDown"
 )
 
 var (
@@ -119,6 +125,7 @@ type Reconciler struct {
 	// WatchFilterValue is the label value used to filter events prior to reconciliation.
 	WatchFilterValue string
 
+	RemoteConnectionGracePeriod time.Duration
 	RemoteConditionsGracePeriod time.Duration
 
 	managementCluster pkg.ManagementCluster
@@ -149,13 +156,14 @@ func (r *Reconciler) now() time.Time {
 func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, options controller.Options) error {
 	if r.Client == nil || r.SecretCachingClient == nil || r.ClusterCache == nil ||
 		r.EtcdDialTimeout == time.Duration(0) || r.EtcdCallTimeout == time.Duration(0) ||
-		r.RemoteConditionsGracePeriod < 2*time.Minute {
+		r.RemoteConnectionGracePeriod == time.Duration(0) || r.RemoteConditionsGracePeriod < 2*time.Minute {
 		// A minimum of 2m is enforced to ensure the ClusterCache always drops the connection before the grace period is reached.
 		// In the worst case the ClusterCache will take FailureThreshold x (Interval + Timeout) = 5x(10s+5s) = 75s to drop a
 		// connection. There might be some additional delays in health checking under high load. So we use 2m as a minimum
 		// to have some buffer.
 		return pkgerrors.New("Client, SecretCachingClient and ClusterCache must not be nil and " +
 			"EtcdDialTimeout and EtcdCallTimeout must not be 0 and " +
+			"RemoteConnectionGracePeriod must not be 0 and " +
 			"RemoteConditionsGracePeriod must not be < 2m")
 	}
 	if features.Gates.Enabled(features.InPlaceUpdates) && r.RuntimeClient == nil {
@@ -179,7 +187,9 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opt
 			),
 		).
 		WatchesRawSource(r.ClusterCache.GetClusterSource("kubeadmcontrolplane", clusterToKubeadmControlPlane,
-			clustercache.WatchForProbeFailure(r.RemoteConditionsGracePeriod))).
+			clustercache.WatchForProbeFailure(r.RemoteConnectionGracePeriod),
+			clustercache.WatchForProbeFailure(r.RemoteConditionsGracePeriod),
+		)).
 		Build(ctx, r)
 	if err != nil {
 		return pkgerrors.Wrap(err, "failed setting up with a controller manager")
@@ -298,7 +308,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 		}
 
 		// Only requeue if there is no error, Requeue or RequeueAfter and the object does not have a deletion timestamp.
-		if reterr == nil && res.IsZero() && kcp.DeletionTimestamp.IsZero() {
+		// Note: Also do not requeue if waiting for the connection to the workload cluster, because the controller will get
+		// an event as soon as the connection is created; otherwise e.g. ControlPlaneComponentsHealthy, which keeps the last
+		// known status while the connection is down, would lead to requeue every 20s for the entire duration of the outage.
+		if reterr == nil && res.IsZero() && kcp.DeletionTimestamp.IsZero() && !controlPlane.PreflightCheckResults.WaitingForConnection {
 			// Make KCP requeue in case node status is not ready, so we can check for node status without waiting for a full
 			// resync (by default 10 minutes).
 			// The alternative solution would be to watch the control plane nodes in the Cluster - similar to how the
@@ -505,9 +518,41 @@ func (r *Reconciler) reconcile(ctx context.Context, controlPlane *pkg.ControlPla
 
 	// Updates conditions reporting the status of static pods and the status of the etcd cluster.
 	// NOTE: Conditions reporting KCP operation progress like e.g. Resized or SpecUpToDate are inlined with the rest of the execution.
-	if err := r.reconcileControlPlaneAndMachinesConditions(ctx, controlPlane); err != nil {
+	waitingForConnectionReason, err := r.reconcileControlPlaneAndMachinesConditions(ctx, controlPlane)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
+
+	// Short circuit if the connection to the workload cluster is not available, because all the following operations
+	// either require the connection (etcd members, pre-terminate hook, kube-proxy, CoreDNS, certificate expiries) or
+	// rely on the status of etcd and of the control plane components, which can't be read (remediation, rollout, scale up/down,
+	// in-place updates).
+	// Note: Conditions on KCP and Machines keep the last known status, following the remote connection grace periods.
+	if waitingForConnectionReason != "" {
+		controlPlane.PreflightCheckResults.WaitingForConnection = true
+		// Note: Deleting Machines are waiting for KCP to remove their etcd member and the pre-terminate hook, which requires the connection.
+		// Note: Intentionally there is no timeout after which the etcd member is not removed, because KCP can't check
+		// that the etcd cluster keeps quorum without the connection. KCP deletion is not affected, because reconcileDelete
+		// removes the pre-terminate hook without removing etcd members.
+		deletingMachineNames := controlPlane.DeletingMachines().Names()
+		slices.Sort(deletingMachineNames)
+		// Note: The reason and the deleting Machines are values of the key, so a change (e.g. when the remote conditions grace period
+		// expires or a Machine starts deleting) is logged immediately.
+		r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForConnectionKey(controlPlane.KCP, waitingForConnectionReason, deletingMachineNames),
+			"Waiting for connection to the workload cluster", "reason", waitingForConnectionReason, "deletingMachines", strings.Join(deletingMachineNames, ","))
+
+		// Note: Differently from other controllers, KCP waits for the connection as soon as health probes are failing, i.e.
+		// also while the ClusterCache still has the connection (it drops it only after a few consecutive failures),
+		// because calls to etcd would block until they time out and their errors can't be told apart from real problems.
+		// When the connection is dropped, it is not required to requeue, because the controller will get an event as soon as
+		// the connection is created again. Instead, if health probes recover before the connection is dropped there is no event,
+		// so it is required to requeue.
+		if r.ClusterCache.Connected(ctx, client.ObjectKeyFromObject(controlPlane.Cluster)) {
+			return ctrl.Result{RequeueAfter: healthProbesFailingRequeueAfter}, nil
+		}
+		return ctrl.Result{}, nil
+	}
+	r.logRateLimiter.Forget(waitingForConnectionKey(controlPlane.KCP, "", nil))
 
 	// Ensures the number of etcd members is in sync with the number of machines/nodes.
 	if result, err := r.reconcileEtcdMembers(ctx, controlPlane); err != nil || !result.IsZero() {
@@ -655,6 +700,12 @@ func rolloutNamesAndMessages(machinesNeedingRollout collections.Machines, machin
 	return machinesNeedingRolloutNames, allMessages
 }
 
+// waitingForConnectionKey returns the key of the log lines about waiting for the connection to the workload cluster.
+// Note: Forget drops all the values of the key, so it can be called with an empty reason and without deleting Machines.
+func waitingForConnectionKey(kcp *controlplanev1.KubeadmControlPlane, reason string, deletingMachineNames []string) logutil.Key {
+	return logutil.NewKey("WaitingForConnection", logutil.WithObjects(kcp), logutil.WithValues(append([]string{reason}, deletingMachineNames...)...))
+}
+
 func waitingForInPlaceUpdateKey(kcp *controlplanev1.KubeadmControlPlane, m *clusterv1.Machine) logutil.Key {
 	return logutil.NewKey("WaitingForInPlaceUpdate", logutil.WithObjects(kcp, m))
 }
@@ -769,7 +820,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, controlPlane *pkg.Cont
 
 	// Updates conditions reporting the status of static pods and the status of the etcd cluster.
 	// NOTE: Ignoring failures given that we are deleting
-	if err := r.reconcileControlPlaneAndMachinesConditions(ctx, controlPlane); err != nil {
+	// Note: The waitingForConnectionReason is ignored, because the following operations only touch the management cluster.
+	if _, err := r.reconcileControlPlaneAndMachinesConditions(ctx, controlPlane); err != nil {
 		log.Error(err, "Failed to reconcile conditions")
 	}
 
@@ -1057,7 +1109,8 @@ func (r *Reconciler) syncMachines(ctx context.Context, controlPlane *pkg.Control
 // reconcileControlPlaneAndMachinesConditions is responsible of reconciling conditions reporting the status of static pods and
 // the status of the etcd cluster both on the KubeadmControlPlane and on machines.
 // It also reconciles the UpToDate condition on Machines, so we can update them with a single patch operation.
-func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Context, controlPlane *pkg.ControlPlane) (reterr error) {
+// It returns a non-empty waitingForConnectionReason if the connection to the workload cluster is not available.
+func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Context, controlPlane *pkg.ControlPlane) (waitingForConnectionReason string, reterr error) {
 	defer func() {
 		// Patch machines with the updated conditions.
 		reterr = kerrors.NewAggregate([]error{reterr, controlPlane.PatchMachines(ctx)})
@@ -1088,7 +1141,7 @@ func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Cont
 			EtcdMemberHealthyReason:             controlplanev1.KubeadmControlPlaneMachineEtcdMemberInspectionFailedReason,
 			Message:                             "Waiting for Cluster control plane to be initialized",
 		})
-		return nil
+		return "", nil
 	}
 
 	healthCheckingState := r.ClusterCache.GetHealthCheckingState(ctx, client.ObjectKeyFromObject(controlPlane.Cluster))
@@ -1107,10 +1160,11 @@ func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Cont
 			EtcdMemberHealthyReason:             controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
 			Message:                             "Remote connection not established yet",
 		})
-		return pkgerrors.Errorf("connection to the workload cluster not established yet")
+		return connectionNotEstablishedYetReason, nil
 	}
 
-	// Remote conditions grace period is counted from the later of last probe success and control plane initialized.
+	// If remote connection down and remoteConditionsGracePeriod expired, report it.
+	// Remote conditions grace period is counted from the latter of last probe success and control plane initialized.
 	if time.Since(maxTime(healthCheckingState.LastProbeSuccessTime, controlPlaneInitialized.LastTransitionTime.Time)) > r.RemoteConditionsGracePeriod {
 		// Overwrite conditions to ConnectionDown.
 		setConditionsToUnknown(setConditionsToUnknownInput{
@@ -1121,14 +1175,38 @@ func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Cont
 			NodeReason:                          controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsConnectionDownReason,
 			StaticPodReason:                     controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
 			EtcdMemberHealthyReason:             controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
-			Message:                             lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime),
+			Message:                             connectionDownPrefix + lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime),
 		})
-		return pkgerrors.Errorf("connection to the workload cluster is down")
+		return connectionDownReason, nil
+	}
+
+	// If health probes are failing, but remoteConditionsGracePeriod is not yet expired, do not try to read the status of
+	// etcd and of the control plane Pods, because the connection to the workload cluster is not reliable:
+	// - calls to etcd and to the API server would block until they time out, delaying the next reconcile, including
+	//   the one surfacing the connection issue on the Available condition.
+	// - errors like timeouts cannot be told apart from real problems, and they would replace the last known status.
+	// Instead, preserve existing conditions, same as when the ClusterCache already dropped the connection.
+	// Note: ClusterCache drops the connection only after a few consecutive failures (FailureThreshold).
+	if healthCheckingState.ConsecutiveFailures > 0 {
+		// If conditions are not set, set them to ConnectionDown.
+		setConditionsToUnknown(setConditionsToUnknownInput{
+			ControlPlane:                        controlPlane,
+			Overwrite:                           false, // Don't overwrite.
+			EtcdClusterHealthyReason:            controlplanev1.KubeadmControlPlaneEtcdClusterConnectionDownReason,
+			ControlPlaneComponentsHealthyReason: controlplanev1.KubeadmControlPlaneControlPlaneComponentsConnectionDownReason,
+			NodeReason:                          controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsConnectionDownReason,
+			StaticPodReason:                     controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
+			EtcdMemberHealthyReason:             controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
+			Message:                             connectionIssueDetectedPrefix + lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime),
+		})
+		return healthProbesFailingReason, nil
 	}
 
 	workloadCluster, err := controlPlane.GetWorkloadCluster(ctx)
 	if err != nil {
 		if pkgerrors.Is(err, clustercache.ErrClusterNotConnected) {
+			// If remote connection down and remoteConditionsGracePeriod is not yet expired, preserve existing conditions.
+
 			// If conditions are not set, set them to ConnectionDown.
 			// Note: This will allow to keep reporting last known status in case there are temporary connection errors.
 			// However, if connection errors persist more than r.RemoteConditionsGracePeriod, conditions will be overridden.
@@ -1142,9 +1220,9 @@ func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Cont
 				NodeReason:                          controlplanev1.KubeadmControlPlaneMachineNodeKubeadmLabelsAndTaintsConnectionDownReason,
 				StaticPodReason:                     controlplanev1.KubeadmControlPlaneMachinePodConnectionDownReason,
 				EtcdMemberHealthyReason:             controlplanev1.KubeadmControlPlaneMachineEtcdMemberConnectionDownReason,
-				Message:                             lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime),
+				Message:                             connectionIssueDetectedPrefix + lastProbeSuccessMessage(healthCheckingState.LastProbeSuccessTime),
 			})
-			return pkgerrors.Wrap(err, "cannot get client for the workload cluster")
+			return connectionDownReason, nil
 		}
 
 		// Overwrite conditions to InspectionFailed.
@@ -1158,7 +1236,7 @@ func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Cont
 			EtcdMemberHealthyReason:             controlplanev1.KubeadmControlPlaneMachineEtcdMemberInspectionFailedReason,
 			Message:                             "Please check controller logs for errors",
 		})
-		return pkgerrors.Wrap(err, "cannot get client for the workload cluster")
+		return "", pkgerrors.Wrap(err, "cannot get client for the workload cluster")
 	}
 
 	// Update conditions status
@@ -1166,7 +1244,7 @@ func (r *Reconciler) reconcileControlPlaneAndMachinesConditions(ctx context.Cont
 	workloadCluster.UpdateEtcdConditions(ctx, controlPlane)
 
 	// KCP will be patched at the end of Reconcile to reflect updated conditions, so we can return now.
-	return nil
+	return "", nil
 }
 
 func reconcileMachineUpToDateCondition(_ context.Context, controlPlane *pkg.ControlPlane) {
@@ -1311,11 +1389,18 @@ func setConditionsToUnknown(input setConditionsToUnknownInput) {
 	}
 }
 
+const (
+	connectionIssueDetectedPrefix = "Connection issue detected"
+	connectionDownPrefix          = "Connection down"
+)
+
+// lastProbeSuccessMessage returns the suffix of the connection messages with the time of the last successful probe of
+// the connection to the workload cluster, if any.
 func lastProbeSuccessMessage(lastProbeSuccessTime time.Time) string {
 	if lastProbeSuccessTime.IsZero() {
 		return ""
 	}
-	return fmt.Sprintf("Last successful probe at %s", lastProbeSuccessTime.Format(time.RFC3339))
+	return fmt.Sprintf(", last successful probe at %s", lastProbeSuccessTime.Format(time.RFC3339))
 }
 
 func maxTime(t1, t2 time.Time) time.Time {

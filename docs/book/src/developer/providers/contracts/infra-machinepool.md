@@ -412,7 +412,7 @@ The value from this field is surfaced via the MachinePool's `status.replicas` fi
 ### InfraMachinePool: rollouts
 
 Providers SHOULD roll out instances when the MachinePool's `spec.template.spec.bootstrap.configRef` changes to reference a different object.
-Providers SHOULD NOT roll out instances solely because the content of the bootstrap data Secret changes, because it also changes when the bootstrap token is refreshed.
+Providers SHOULD NOT roll out instances solely because the content of the bootstrap data Secret changes, because it also changes when the bootstrap token is rotated.
 
 Changes to the InfraMachinePool spec are applied in place to the existing InfraMachinePool.
 Providers SHOULD handle these changes without replacing the underlying cloud resource.

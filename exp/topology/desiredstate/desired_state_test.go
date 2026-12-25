@@ -53,8 +53,10 @@ import (
 	"sigs.k8s.io/cluster-api/internal/topology/clustershim"
 	topologynames "sigs.k8s.io/cluster-api/internal/topology/names"
 	"sigs.k8s.io/cluster-api/internal/topology/ownerrefs"
+	internalversion "sigs.k8s.io/cluster-api/internal/util/version"
 	"sigs.k8s.io/cluster-api/pkg/features"
 	fakeruntimeclient "sigs.k8s.io/cluster-api/pkg/runtimesdk/client/fake"
+	"sigs.k8s.io/cluster-api/pkg/runtimesdk/hooks"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/cache"
 	conversionutil "sigs.k8s.io/cluster-api/util/conversion"
@@ -2851,6 +2853,134 @@ func TestComputeMachinePool(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestWorkerUpgradeBlocked(t *testing.T) {
+	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.RuntimeSDK, true)
+	catalog := runtimecatalog.New()
+	NewWithT(t).Expect(runtimehooksv1.AddToCatalog(catalog)).To(Succeed())
+
+	const previous, target = "v1.30.0", "v1.31.0"
+	for _, tt := range []struct {
+		name                  string
+		reportedVersion       string
+		updateInProgress      bool
+		hookPending           bool
+		disableInPlaceUpdates bool
+		wantWorkerVersion     string
+	}{
+		{name: "control plane still reports the old version", reportedVersion: previous, wantWorkerVersion: previous},
+		{name: "control plane reports a release candidate", reportedVersion: "v1.31.0-rc.1", wantWorkerVersion: previous},
+		{name: "update is starting", reportedVersion: target, updateInProgress: true, wantWorkerVersion: previous},
+		{name: "kubelet reports the target while UpdateMachine is running", reportedVersion: target, updateInProgress: true, hookPending: true, wantWorkerVersion: previous},
+		{name: "UpdateMachine is still pending after the update annotation is removed", reportedVersion: target, hookPending: true, wantWorkerVersion: previous},
+		{name: "control plane update complete", reportedVersion: target, wantWorkerVersion: target},
+		{name: "in-place updates disabled", reportedVersion: target, updateInProgress: true, disableInPlaceUpdates: true, wantWorkerVersion: target},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.InPlaceUpdates, !tt.disableInPlaceUpdates)
+			cp := builder.ControlPlane("test-ns", "cp").WithVersion(target).Build()
+			mdTopology := clusterv1.MachineDeploymentTopology{Name: "workers"}
+			mpTopology := clusterv1.MachinePoolTopology{Name: "pool"}
+			cluster := builder.Cluster("test-ns", "test-cluster").WithControlPlane(cp).
+				WithTopology(&clusterv1.Topology{
+					Version: target,
+					Workers: clusterv1.WorkersTopology{
+						MachineDeployments: []clusterv1.MachineDeploymentTopology{mdTopology},
+						MachinePools:       []clusterv1.MachinePoolTopology{mpTopology},
+					},
+				}).Build()
+			hooks.MarkObjectAsPending(cluster, runtimehooksv1.AfterControlPlaneUpgrade, runtimehooksv1.BeforeWorkersUpgrade)
+
+			machine := builder.Machine(cluster.Namespace, "cp-0").WithClusterName(cluster.Name).
+				WithLabels(map[string]string{clusterv1.MachineControlPlaneLabel: ""}).WithVersion(target).Build()
+			machine.Status.Version = tt.reportedVersion
+			if tt.updateInProgress {
+				machine.Annotations = map[string]string{clusterv1.UpdateInProgressAnnotation: "{}"}
+			}
+			if tt.hookPending {
+				hooks.MarkObjectAsPending(machine, runtimehooksv1.UpdateMachine)
+			}
+			versions := internalversion.VersionsFromMachines([]*clusterv1.Machine{machine})
+			g.Expect(contract.ControlPlane().StatusVersions().Set(cp, versions)).To(Succeed())
+
+			worker := builder.Machine(cluster.Namespace, "worker-0").WithClusterName(cluster.Name).WithVersion(previous).Build()
+			worker.Annotations = map[string]string{clusterv1.UpdateInProgressAnnotation: "{}"}
+			other := builder.Machine(cluster.Namespace, "other-cp").WithClusterName("other").
+				WithLabels(map[string]string{clusterv1.MachineControlPlaneLabel: ""}).WithVersion(target).Build()
+			hooks.MarkObjectAsPending(other, runtimehooksv1.UpdateMachine)
+			md := builder.MachineDeployment(cluster.Namespace, "md-1").WithClusterName(cluster.Name).WithVersion(previous).Build()
+			mp := builder.MachinePool(cluster.Namespace, "mp-1").WithClusterName(cluster.Name).WithVersion(previous).Build()
+
+			s := scope.New(cluster)
+			s.Blueprint.Topology = cluster.Spec.Topology
+			s.Current.ControlPlane = &scope.ControlPlaneState{Object: cp}
+			s.Current.MachineDeployments = scope.MachineDeploymentsStateMap{mdTopology.Name: {Object: md}}
+			s.Current.MachinePools = scope.MachinePoolsStateMap{mpTopology.Name: {Object: mp}}
+			g.Expect(ComputeUpgradePlan(ctx, s, GetUpgradePlanOneMinor)).To(Succeed())
+
+			r := &generator{
+				Client:        fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cluster, machine, worker, other).Build(),
+				RuntimeClient: fakeruntimeclient.NewRuntimeClientBuilder().WithCatalog(catalog).Build(),
+			}
+			_, err := r.computeControlPlaneVersion(ctx, s)
+			g.Expect(err).NotTo(HaveOccurred())
+			mdVersion, err := r.computeMachineDeploymentVersion(ctx, s, mdTopology, s.Current.MachineDeployments[mdTopology.Name])
+			g.Expect(err).NotTo(HaveOccurred())
+			mpVersion, err := r.computeMachinePoolVersion(ctx, s, mpTopology, s.Current.MachinePools[mpTopology.Name])
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(mdVersion).To(Equal(tt.wantWorkerVersion))
+			g.Expect(mpVersion).To(Equal(tt.wantWorkerVersion))
+			blocked := tt.wantWorkerVersion == previous
+			g.Expect(s.UpgradeTracker.MachineDeployments.IsPendingUpgrade(md.Name)).To(Equal(blocked))
+			g.Expect(s.UpgradeTracker.MachinePools.IsPendingUpgrade(mp.Name)).To(Equal(blocked))
+			g.Expect(hooks.IsPending(runtimehooksv1.AfterControlPlaneUpgrade, cluster)).To(Equal(blocked))
+			g.Expect(hooks.IsPending(runtimehooksv1.BeforeWorkersUpgrade, cluster)).To(Equal(blocked))
+		})
+	}
+}
+
+func TestControlPlaneInPlaceUpdateWithoutWorkers(t *testing.T) {
+	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.RuntimeSDK, true)
+	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.InPlaceUpdates, true)
+	const target = "v1.31.0"
+	for _, tt := range []struct {
+		name    string
+		pending runtimecatalog.Hook
+	}{
+		{name: "configuration change without a version upgrade"},
+		{name: "control plane upgrade hook pending", pending: runtimehooksv1.AfterControlPlaneUpgrade},
+		{name: "only the cluster upgrade hook is pending", pending: runtimehooksv1.AfterClusterUpgrade},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			cp := builder.ControlPlane("test-ns", "cp").WithVersion(target).Build()
+			cluster := builder.Cluster("test-ns", "test-cluster").WithControlPlane(cp).
+				WithTopology(&clusterv1.Topology{Version: target}).Build()
+			if tt.pending != nil {
+				hooks.MarkObjectAsPending(cluster, tt.pending)
+			}
+			machine := builder.Machine(cluster.Namespace, "cp-0").WithClusterName(cluster.Name).
+				WithLabels(map[string]string{clusterv1.MachineControlPlaneLabel: ""}).WithVersion(target).Build()
+			machine.Status.Version = target
+			hooks.MarkObjectAsPending(machine, runtimehooksv1.UpdateMachine)
+			versions := internalversion.VersionsFromMachines([]*clusterv1.Machine{machine})
+			g.Expect(contract.ControlPlane().StatusVersions().Set(cp, versions)).To(Succeed())
+
+			s := scope.New(cluster)
+			s.Blueprint.Topology = cluster.Spec.Topology
+			s.Current.ControlPlane = &scope.ControlPlaneState{Object: cp}
+			g.Expect(ComputeUpgradePlan(ctx, s, GetUpgradePlanOneMinor)).To(Succeed())
+			r := &generator{Client: fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cluster, machine).Build()}
+			wasPending := hooks.IsPending(runtimehooksv1.AfterControlPlaneUpgrade, cluster)
+			version, err := r.computeControlPlaneVersion(ctx, s)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(version).To(Equal(target))
+			g.Expect(hooks.IsPending(runtimehooksv1.AfterControlPlaneUpgrade, cluster)).To(Equal(wasPending))
+			g.Expect(s.UpgradeTracker.ControlPlane.IsUpgrading).To(Equal(tt.pending != nil))
+		})
+	}
 }
 
 func TestComputeMachineDeploymentVersion(t *testing.T) {

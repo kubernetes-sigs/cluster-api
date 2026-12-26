@@ -592,10 +592,15 @@ func machineSetControllerMutatorSyncReplicas(ctx context.Context, ms *clusterv1.
 }
 
 func machineSetControllerMutatorCreateMachines(_ context.Context, ms *clusterv1.MachineSet, scope *rolloutScope, machinesToAdd int, logLines *strings.Builder) {
-	// Note: this is a simplified version of the code in the createMachines func from the MachineSet controller, e.g. no preflight checks,
+	// Note: this is a simplified version of the code in the createMachines func from the MachineSet controller, e.g.
 	// no/lighter logging, no handling for infraMachine & BootstrapConfig, no event generation, no wait for cache up to date.
 	// Note: In the code below, new machines are created with a predictable name, so it is easier to write test case and validate rollout sequences.
 	// e.g. if the cluster is initialized with m1, m2, m3, new machines will be m4, m5, m6
+
+	if len(scope.scaleUpPreflightCheckErrMessages) > 0 {
+		fmt.Fprintf(logLines, "      - %s scale up on hold because %s", ms.Name, strings.Join(scope.scaleUpPreflightCheckErrMessages, "; "))
+		return
+	}
 
 	machinesAdded := []string{}
 	for range machinesToAdd {
@@ -785,6 +790,8 @@ type rolloutScope struct {
 	machineDeployment  *clusterv1.MachineDeployment
 	machineSets        []*clusterv1.MachineSet
 	machineSetMachines map[string][]*clusterv1.Machine
+
+	scaleUpPreflightCheckErrMessages []string
 
 	machineUID int32
 

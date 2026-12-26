@@ -35,6 +35,7 @@ import (
 	runtimehooksv1 "sigs.k8s.io/cluster-api/api/runtime/hooks/v1alpha1"
 	"sigs.k8s.io/cluster-api/core/reconcilers/machinedeployment/mdutil"
 	"sigs.k8s.io/cluster-api/internal/util/inplace"
+	"sigs.k8s.io/cluster-api/internal/util/preflight"
 	"sigs.k8s.io/cluster-api/pkg/features"
 	"sigs.k8s.io/cluster-api/util"
 )
@@ -66,6 +67,14 @@ func (r *Reconciler) rolloutRollingUpdate(ctx context.Context, reconcileStartTim
 	}()
 	if err := planner.init(ctx, reconcileStartTime, md, s.machineSets, s.machines.UnsortedList(), true, templateExists); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if planner.newMS != nil && mdutil.GetReplicaCountForMachineSets(planner.oldMSs) > 0 {
+		preflightCheckErrMessages, err := preflight.RunChecks(ctx, r.Client, s.cluster, planner.newMS, r.PreflightChecks, "Scale up")
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		planner.newMSPreflightCheckErrMessages = preflightCheckErrMessages
 	}
 
 	if err := planner.planRollingUpdate(ctx); err != nil {
@@ -439,6 +448,16 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 	// In order to do so, compute the number of unavailable machines on the new MachineSet and use it to reduce totalScaleDownCount.
 	newMSUnavailableMachineCount := max(ptr.Deref(p.newMS.Spec.Replicas, 0)-ptr.Deref(p.newMS.Status.AvailableReplicas, 0), 0)
 
+	deferReplaceScaleDown := len(p.newMSPreflightCheckErrMessages) > 0
+	if deferReplaceScaleDown {
+		for _, oldMS := range p.oldMSs {
+			if p.blockedMSs.Has(oldMS.Name) || p.inPlaceUpdateCandidates.Has(oldMS.Name) {
+				continue
+			}
+			p.addNotef(oldMS, "replacement of machines on hold because %s", strings.Join(p.newMSPreflightCheckErrMessages, "; "))
+		}
+	}
+
 	// Compute the total number of replicas that can be scaled down.
 	// Exit immediately if there is no room for scaling down.
 	// NOTE: this is a quick preliminary check to verify if there is room for scaling down any of the oldMSs; further down the code
@@ -479,6 +498,36 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 
 	// Sort candidates so the system will start deleting from the oldest MS first.
 	sort.Sort(mdutil.MachineSetsByCreationTimestamp(scaleDownCandidates))
+
+	if deferReplaceScaleDown {
+		inPlaceScaleDownCandidates := make([]*clusterv1.MachineSet, 0, len(scaleDownCandidates))
+		replaceScaleDownCandidates := make([]*clusterv1.MachineSet, 0, len(scaleDownCandidates))
+		for _, oldMS := range scaleDownCandidates {
+			if p.inPlaceUpdateCandidates.Has(oldMS.Name) {
+				inPlaceScaleDownCandidates = append(inPlaceScaleDownCandidates, oldMS)
+			} else {
+				replaceScaleDownCandidates = append(replaceScaleDownCandidates, oldMS)
+			}
+		}
+
+		inPlaceScaleDownCount := int32(0)
+		if len(inPlaceScaleDownCandidates) > 0 {
+			var residualScaleDownCount int32
+			residualScaleDownCount, totalAvailableReplicas = p.scaleDownOldMSs(ctx, inPlaceScaleDownCandidates, totalScaleDownCount, totalAvailableReplicas, minAvailable, true)
+			residualScaleDownCount, totalAvailableReplicas = p.scaleDownOldMSs(ctx, inPlaceScaleDownCandidates, residualScaleDownCount, totalAvailableReplicas, minAvailable, false)
+			inPlaceScaleDownCount = totalScaleDownCount - residualScaleDownCount
+		}
+
+		if len(replaceScaleDownCandidates) > 0 {
+			minAvailableForReplace := ptr.Deref(p.md.Spec.Replicas, 0)
+			replaceScaleDownCount := max(totalSpecReplicas-totalPendingScaleDown-inPlaceScaleDownCount-totalInPlaceUpdatingNotAffectingAvailability-minAvailableForReplace-newMSUnavailableMachineCount, 0)
+
+			var residualScaleDownCount int32
+			residualScaleDownCount, totalAvailableReplicas = p.scaleDownOldMSs(ctx, replaceScaleDownCandidates, replaceScaleDownCount, totalAvailableReplicas, minAvailableForReplace, true)
+			_, _ = p.scaleDownOldMSs(ctx, replaceScaleDownCandidates, residualScaleDownCount, totalAvailableReplicas, minAvailableForReplace, false)
+		}
+		return nil
+	}
 
 	// Scale down only unavailable replicas / up to residual totalScaleDownCount.
 	// NOTE: The system must scale down unavailable replicas first in order to increase chances for the rollout to progress.
@@ -734,6 +783,8 @@ func (p *rolloutPlanner) reconcileDeadlockBreaker(ctx context.Context) {
 		return
 	}
 
+	deferReplaceScaleDown := len(p.newMSPreflightCheckErrMessages) > 0
+
 	// At this point we can assume there is a deadlock that can only be remediated by breaching maxUnavailability constraint
 	// and scaling down an oldMS with unavailable machines by one.
 	//
@@ -742,6 +793,9 @@ func (p *rolloutPlanner) reconcileDeadlockBreaker(ctx context.Context) {
 	// Note: This for loop relies on the same ordering of oldMSs that has been applied by reconcileOldMachineSetsRollingUpdate.
 	for _, oldMS := range p.oldMSs {
 		if ptr.Deref(oldMS.Status.AvailableReplicas, 0) == ptr.Deref(oldMS.Status.Replicas, 0) || ptr.Deref(oldMS.Spec.Replicas, 0) == 0 {
+			continue
+		}
+		if deferReplaceScaleDown && !p.inPlaceUpdateCandidates.Has(oldMS.Name) {
 			continue
 		}
 
@@ -763,12 +817,17 @@ func (p *rolloutPlanner) requeueAfter() time.Duration {
 	if retryAfter.IsZero() {
 		retryAfter = p.blockedRetryAfter
 	}
-	if retryAfter.IsZero() {
-		return 0
+	requeueAfter := time.Duration(0)
+	if !retryAfter.IsZero() {
+		// Note: retryAfter can already be in the past (e.g. if a cached result expired in the meantime), a RequeueAfter <= 0 would not requeue at all.
+		// RequeueAfter should be at least 1s, because controller rate limiter is using 1s.
+		requeueAfter = max(retryAfter.Sub(p.now()), time.Second)
 	}
-	// Note: retryAfter can already be in the past (e.g. if a cached result expired in the meantime), a RequeueAfter <= 0 would not requeue at all.
-	// RequeueAfter should be at least 1s, because controller rate limiter is using 1s.
-	return max(retryAfter.Sub(p.now()), time.Second)
+
+	if len(p.newMSPreflightCheckErrMessages) > 0 {
+		requeueAfter = max(requeueAfter, preflight.RequeueAfter)
+	}
+	return requeueAfter
 }
 
 // rolloutDecision returns how to roll out changes for the oldMS, considering that allowedOperations is orthogonal to

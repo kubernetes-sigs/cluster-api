@@ -140,6 +140,11 @@ Note: The write permissions allow the Cluster controller to set owner references
 write permissions are not used for general mutations of ControlPlane resources, unless specifically required (e.g. when
 using ClusterClass and managed topologies).
 
+Note: The kubeadm bootstrap provider reads the version of the ControlPlane to render `KubeadmConfig` files with
+`contentFormat: Template`, and by default it can read only `KubeadmControlPlane`. To support such files, whatever your
+API group, grant it `get` on your ControlPlane resource via a `ClusterRole` with the label
+`kubeadm.bootstrap.cluster.x-k8s.io/aggregate-to-manager: "true"`.
+
 #### All resources: version
 
 The resource Version defines the stability of the API and its backward compatibility guarantees.

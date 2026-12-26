@@ -1,0 +1,9 @@
+# This role keeps the name manager-role, because the roleRef of an existing manager-rolebinding is immutable.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      kubeadm.bootstrap.cluster.x-k8s.io/aggregate-to-manager: "true"

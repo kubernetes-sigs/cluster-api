@@ -22,6 +22,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -53,8 +54,44 @@ func (c *cache) beforeUpdate(_ string, oldObj, newObj client.Object, resourceVer
 	if !reflect.DeepEqual(newObj, oldObj) {
 		*resourceVersion++
 		newObj.SetResourceVersion(fmt.Sprintf("%d", *resourceVersion))
-		newObj.SetGeneration(oldObj.GetGeneration() + 1)
+		if generationChanges(oldObj, newObj) {
+			newObj.SetGeneration(oldObj.GetGeneration() + 1)
+		}
 	}
+}
+
+// generationChanges returns true if an update must increment the generation. Like in a real API server, this happens when
+// the spec changes or when the object starts being deleted, but not when only the metadata or the status change.
+func generationChanges(oldObj, newObj client.Object) bool {
+	if oldObj.GetDeletionTimestamp().IsZero() && !newObj.GetDeletionTimestamp().IsZero() {
+		return true
+	}
+
+	oldSpec, oldHasSpec, oldErr := specOf(oldObj)
+	newSpec, newHasSpec, newErr := specOf(newObj)
+	if oldErr != nil || newErr != nil {
+		// Note: If the spec cannot be compared, incrementing the generation is the safe choice because
+		// consumers use it to detect changes.
+		return true
+	}
+	return oldHasSpec != newHasSpec || !reflect.DeepEqual(oldSpec, newSpec)
+}
+
+// specOf returns the spec of an object in its unstructured form, so that typed and unstructured objects can be compared.
+// Note: Objects can be stored as typed or as unstructured depending on the request that created or updated them.
+func specOf(obj client.Object) (any, bool, error) {
+	content, ok := obj.(runtime.Unstructured)
+	if ok {
+		spec, hasSpec := content.UnstructuredContent()["spec"]
+		return spec, hasSpec, nil
+	}
+
+	unstructuredContent, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		return nil, false, err
+	}
+	spec, hasSpec := unstructuredContent["spec"]
+	return spec, hasSpec, nil
 }
 
 func (c *cache) afterUpdate(resourceGroup string, oldObj, newObj client.Object) {

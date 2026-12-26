@@ -1253,7 +1253,7 @@ func (o *objectMover) deleteGroup(ctx context.Context, group moveGroup) error {
 
 var (
 	removeFinalizersPatch           = client.RawPatch(types.MergePatchType, []byte("{\"metadata\":{\"finalizers\":[]}}"))
-	addDeleteForMoveAnnotationPatch = client.RawPatch(types.JSONPatchType, []byte(fmt.Sprintf("[{\"op\": \"add\", \"path\":\"/metadata/annotations\", \"value\":{%q:\"\"}}]", clusterctlv1.DeleteForMoveAnnotation)))
+	addDeleteForMoveAnnotationPatch = client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf("{\"metadata\":{\"annotations\":{%q:\"\"}}}", clusterctlv1.DeleteForMoveAnnotation)))
 )
 
 // deleteSourceObject deletes the Kubernetes object corresponding to the node from the source management cluster, taking care of removing all the finalizers so
@@ -1295,6 +1295,8 @@ func (o *objectMover) deleteSourceObject(ctx context.Context, nodeToDelete *node
 			sourceObj.GroupVersionKind(), sourceObj.GetNamespace(), sourceObj.GetName())
 	}
 
+	// Add the delete-for-move annotation without dropping the object's other annotations: controllers watching
+	// the source object may still read them while it is being deleted (e.g. to decide whether to delete external resources).
 	if err := cFrom.Patch(ctx, sourceObj, addDeleteForMoveAnnotationPatch); err != nil {
 		return pkgerrors.Wrapf(err, "error adding delete-for-move annotation from %q %s/%s",
 			sourceObj.GroupVersionKind(), sourceObj.GetNamespace(), sourceObj.GetName())

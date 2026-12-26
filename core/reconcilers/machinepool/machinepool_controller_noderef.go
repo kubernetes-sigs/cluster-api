@@ -162,7 +162,7 @@ func (r *Reconciler) reconcileNodeRefs(ctx context.Context, s *scope) (ctrl.Resu
 	return ctrl.Result{}, nil
 }
 
-// deleteRetiredNodes deletes nodes that don't have a corresponding ProviderID in Spec.ProviderIDList.
+// deleteRetiredNodes deletes referenced nodes whose UID still matches and whose ProviderID is absent from Spec.ProviderIDList.
 // A MachinePool infrastructure provider indicates an instance in the set has been deleted by
 // removing its ProviderID from the slice.
 func (r *Reconciler) deleteRetiredNodes(ctx context.Context, c client.Client, nodeRefs []corev1.ObjectReference, providerIDList []string) error {
@@ -172,6 +172,12 @@ func (r *Reconciler) deleteRetiredNodes(ctx context.Context, c client.Client, no
 		node := &corev1.Node{}
 		if err := c.Get(ctx, client.ObjectKey{Name: nodeRef.Name}, node); err != nil {
 			log.Error(err, "Failed to get Node, skipping", "Node", klog.KRef("", nodeRef.Name))
+			continue
+		}
+
+		// A Node name can be reused after the referenced Node is deleted.
+		if nodeRef.UID == "" || node.UID != nodeRef.UID {
+			log.V(5).Info("NodeRef does not identify this Node, skipping", "Node", klog.KObj(node), "nodeUID", node.UID, "nodeRefUID", nodeRef.UID)
 			continue
 		}
 
@@ -190,7 +196,7 @@ func (r *Reconciler) deleteRetiredNodes(ctx context.Context, c client.Client, no
 		delete(nodeRefsMap, providerID)
 	}
 	for _, node := range nodeRefsMap {
-		if err := c.Delete(ctx, node); err != nil && !apierrors.IsNotFound(err) {
+		if err := c.Delete(ctx, node, client.Preconditions{UID: &node.UID}); err != nil && !apierrors.IsNotFound(err) {
 			return pkgerrors.Wrapf(err, "failed to delete Node")
 		}
 	}

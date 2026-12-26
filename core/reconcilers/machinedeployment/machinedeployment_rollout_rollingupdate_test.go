@@ -38,6 +38,7 @@ import (
 	runtimehooksv1 "sigs.k8s.io/cluster-api/api/runtime/hooks/v1alpha1"
 	"sigs.k8s.io/cluster-api/core/reconcilers/machinedeployment/mdutil"
 	"sigs.k8s.io/cluster-api/internal/util/inplace"
+	"sigs.k8s.io/cluster-api/internal/util/preflight"
 	"sigs.k8s.io/cluster-api/pkg/features"
 )
 
@@ -749,6 +750,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 		blockedMSs                                      sets.Set[string]
 		inPlaceUpdateCandidates                         sets.Set[string]
 		inPlaceUpdateCandidatesNotAffectingAvailability sets.Set[string]
+		newMSPreflightCheckErrMessages                  []string
 		expectScaleIntent                               map[string]int32
 		expectedNotes                                   map[string][]string
 		// expectMoveToNewMS contains the oldMSs that must get the move annotation, with the expected affectsAvailability value.
@@ -1229,6 +1231,76 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 			expectScaleIntent: map[string]int32{},
 			expectedNotes:     map[string][]string{},
 		},
+		{
+			name:        "do not scale down replace candidates when the newMS cannot scale up because preflight checks are not passing",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 3, withRollingUpdateStrategy(0, 1)),
+			newMS:       createMS("ms2", "v2", 0, withStatusReplicas(0), withStatusAvailableReplicas(0)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 3, withStatusReplicas(3), withStatusAvailableReplicas(3)),
+			},
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			expectScaleIntent:              map[string]int32{},
+			expectedNotes: map[string][]string{
+				"ms1": {"replacement of machines on hold because control plane is upgrading"},
+			},
+		},
+		{
+			name:        "scale down replace candidates to align to the MachineDeployment spec.replicas also when the newMS cannot scale up because preflight checks are not passing",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 2, withRollingUpdateStrategy(0, 1)),
+			newMS:       createMS("ms2", "v2", 0, withStatusReplicas(0), withStatusAvailableReplicas(0)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 3, withStatusReplicas(3), withStatusAvailableReplicas(3)),
+			},
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			expectScaleIntent: map[string]int32{
+				"ms1": 2,
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {"replacement of machines on hold because control plane is upgrading", "3 available replicas > 2 minimum available replicas"},
+			},
+		},
+		{
+			name:        "scale down in-place update candidates as usual when the newMS cannot scale up because preflight checks are not passing",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 3, withRollingUpdateStrategy(1, 0)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 3, withStatusReplicas(3), withStatusAvailableReplicas(3)),
+			},
+			inPlaceUpdateCandidates:        sets.New("ms1"),
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			expectScaleIntent: map[string]int32{
+				"ms1": 2,
+			},
+			expectMoveToNewMS:    map[string]bool{"ms1": true},
+			expectReceiveFromMSs: "ms1",
+			expectedNotes: map[string][]string{
+				"ms1": {"4 available replicas > 3 minimum available replicas"},
+			},
+		},
+		{
+			name:        "scale down in-place update candidates but not replace candidates when the newMS cannot scale up because preflight checks are not passing",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v3", 5, withRollingUpdateStrategy(1, 0)),
+			newMS:       createMS("ms3", "v3", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 3, withStatusReplicas(3), withStatusAvailableReplicas(3)),
+				createMS("ms2", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(2)),
+			},
+			inPlaceUpdateCandidates:        sets.New("ms1"),
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			expectScaleIntent: map[string]int32{
+				"ms1": 2,
+			},
+			expectMoveToNewMS:    map[string]bool{"ms1": true},
+			expectReceiveFromMSs: "ms1",
+			expectedNotes: map[string][]string{
+				"ms1": {"6 available replicas > 5 minimum available replicas"},
+				"ms2": {"replacement of machines on hold because control plane is upgrading"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1245,6 +1317,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				blockedMSs:              tt.blockedMSs,
 				inPlaceUpdateCandidates: tt.inPlaceUpdateCandidates,
 				inPlaceUpdateCandidatesNotAffectingAvailability: tt.inPlaceUpdateCandidatesNotAffectingAvailability,
+				newMSPreflightCheckErrMessages:                  tt.newMSPreflightCheckErrMessages,
 			}
 			err := p.reconcileOldMachineSetsRollingUpdate(ctx)
 			g.Expect(err).ToNot(HaveOccurred())
@@ -1304,8 +1377,10 @@ func Test_reconcileDeadlockBreaker(t *testing.T) {
 		expectedNotes              map[string][]string
 		skipMaxUnavailabilityCheck bool
 
-		pendingMSs sets.Set[string]
-		blockedMSs sets.Set[string]
+		pendingMSs                     sets.Set[string]
+		blockedMSs                     sets.Set[string]
+		inPlaceUpdateCandidates        sets.Set[string]
+		newMSPreflightCheckErrMessages []string
 	}{
 		{
 			name:        "no op if there are no replicas on old machinesets",
@@ -1413,6 +1488,33 @@ func Test_reconcileDeadlockBreaker(t *testing.T) {
 			},
 		},
 		{
+			name:        "no op if the newMS cannot scale up because preflight checks are not passing, even if there is a deadlock",
+			scaleIntent: map[string]int32{},
+			newMS:       createMS("ms2", "v2", 5, withStatusReplicas(5), withStatusAvailableReplicas(5)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 5, withStatusReplicas(5), withStatusAvailableReplicas(3)),
+			},
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			expectScaleIntent:              map[string]int32{},
+			expectedNotes:                  map[string][]string{},
+		},
+		{
+			name:        "unblock a deadlock for in-place update candidates also when the newMS cannot scale up because preflight checks are not passing",
+			scaleIntent: map[string]int32{},
+			newMS:       createMS("ms2", "v2", 5, withStatusReplicas(5), withStatusAvailableReplicas(5)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 5, withStatusReplicas(5), withStatusAvailableReplicas(3)),
+			},
+			inPlaceUpdateCandidates:        sets.New("ms1"),
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			expectScaleIntent: map[string]int32{
+				"ms1": 4,
+			},
+			expectedNotes: map[string][]string{
+				"ms2": {"scaling down by 1 to unblock rollout stuck due to unavailable Machine on oldMS"},
+			},
+		},
+		{
 			name:        "no op if the rollout is paused waiting for a decision from the extension, even if there is a deadlock",
 			scaleIntent: map[string]int32{},
 			newMS:       createMS("ms2", "v2", 5, withStatusReplicas(5), withStatusAvailableReplicas(5)),
@@ -1446,8 +1548,10 @@ func Test_reconcileDeadlockBreaker(t *testing.T) {
 				scaleIntents: tt.scaleIntent,
 				notes:        make(map[string][]string),
 
-				pendingMSs: tt.pendingMSs,
-				blockedMSs: tt.blockedMSs,
+				pendingMSs:                     tt.pendingMSs,
+				blockedMSs:                     tt.blockedMSs,
+				inPlaceUpdateCandidates:        tt.inPlaceUpdateCandidates,
+				newMSPreflightCheckErrMessages: tt.newMSPreflightCheckErrMessages,
 			}
 			p.reconcileDeadlockBreaker(ctx)
 			g.Expect(p.scaleIntents).To(Equal(tt.expectScaleIntent), "unexpected scaleIntents")
@@ -1459,10 +1563,11 @@ func Test_reconcileDeadlockBreaker(t *testing.T) {
 func TestRequeueAfter(t *testing.T) {
 	now := time.Now()
 	tests := []struct {
-		name              string
-		pendingRetryAfter time.Time
-		blockedRetryAfter time.Time
-		want              time.Duration
+		name                           string
+		pendingRetryAfter              time.Time
+		blockedRetryAfter              time.Time
+		newMSPreflightCheckErrMessages []string
+		want                           time.Duration
 	}{
 		{
 			name: "Do not requeue if the rollout is neither pending nor blocked",
@@ -1489,15 +1594,33 @@ func TestRequeueAfter(t *testing.T) {
 			pendingRetryAfter: now.Add(-1 * time.Minute),
 			want:              time.Second,
 		},
+		{
+			name:                           "Requeue to re-evaluate the preflight checks when the newMS cannot scale up",
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			want:                           preflight.RequeueAfter,
+		},
+		{
+			name:                           "Requeue after the pending retryAfter if it is after the preflight checks re-evaluation",
+			pendingRetryAfter:              now.Add(3 * time.Minute),
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			want:                           3 * time.Minute,
+		},
+		{
+			name:                           "Requeue to re-evaluate the preflight checks if it is after the pending retryAfter",
+			pendingRetryAfter:              now.Add(5 * time.Second),
+			newMSPreflightCheckErrMessages: []string{"control plane is upgrading"},
+			want:                           preflight.RequeueAfter,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
 
 			p := &rolloutPlanner{
-				pendingRetryAfter: tt.pendingRetryAfter,
-				blockedRetryAfter: tt.blockedRetryAfter,
-				overrideNowFunc:   func() time.Time { return now },
+				pendingRetryAfter:              tt.pendingRetryAfter,
+				blockedRetryAfter:              tt.blockedRetryAfter,
+				newMSPreflightCheckErrMessages: tt.newMSPreflightCheckErrMessages,
+				overrideNowFunc:                func() time.Time { return now },
 			}
 			g.Expect(p.requeueAfter()).To(Equal(tt.want))
 		})
@@ -1548,6 +1671,8 @@ type rollingUpdateSequenceTestCase struct {
 
 	// overrideCanUpdateMachineSetInPlaceFunc allows to inject a function that will be used to perform the canUpdateMachineSetInPlace decision
 	overrideCanUpdateMachineSetInPlaceFunc func(i int) func(ctx context.Context, oldMS, newMS *clusterv1.MachineSet) (canUpdateMachineSetResult, error)
+
+	newMSPreflightCheckErrMessagesFunc func(i int) []string
 
 	// expectedMachinesCreated, expectedMachinesDeleted and expectedMachinesUpdatedInPlace assert the
 	// total number of machine create, delete and in-place update operations performed over the whole rollout.
@@ -1852,6 +1977,89 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				"create m14",
 				"create m15",
 				"delete m9",
+			},
+		},
+
+		{
+			name:                               "Regular rollout, 3 Replicas, maxSurge 0, maxUnavailable 1, scale up blocked by preflight checks",
+			maxSurge:                           0,
+			maxUnavailable:                     1,
+			currentMachineNames:                []string{"m1", "m2", "m3"},
+			desiredMachineNames:                []string{"m4", "m5", "m6"},
+			newMSPreflightCheckErrMessagesFunc: scaleUpBlockedByPreflightChecksUntilIteration(5),
+			expectedMachinesCreated:            3,
+			expectedMachinesDeleted:            3,
+			expectedOperations: []string{
+				"delete m1",
+				"create m4",
+				"delete m2",
+				"create m5",
+				"delete m3",
+				"create m6",
+			},
+		},
+		{
+			name:                               "Regular rollout, 3 Replicas, maxSurge 1, maxUnavailable 0, scale up blocked by preflight checks",
+			maxSurge:                           1,
+			maxUnavailable:                     0,
+			currentMachineNames:                []string{"m1", "m2", "m3"},
+			desiredMachineNames:                []string{"m4", "m5", "m6"},
+			newMSPreflightCheckErrMessagesFunc: scaleUpBlockedByPreflightChecksUntilIteration(5),
+			expectedMachinesCreated:            3,
+			expectedMachinesDeleted:            3,
+			expectedOperations: []string{
+				"create m4",
+				"delete m1",
+				"create m5",
+				"delete m2",
+				"create m6",
+				"delete m3",
+			},
+		},
+		{
+			name:           "Regular rollout, 3 Replicas, maxSurge 0, maxUnavailable 1, scale down to 2, scale up blocked by preflight checks",
+			maxSurge:       0,
+			maxUnavailable: 1,
+			currentScope: &rolloutScope{
+				machineDeployment: createMD("v2", 2, withRollingUpdateStrategy(0, 1)),
+				machineSets: []*clusterv1.MachineSet{
+					createMS("ms1", "v1", 3),
+				},
+				machineSetMachines: map[string][]*clusterv1.Machine{
+					"ms1": {
+						createM("m1", "ms1", "v1"),
+						createM("m2", "ms1", "v1"),
+						createM("m3", "ms1", "v1"),
+					},
+				},
+				machineUID: 3,
+			},
+			desiredMachineNames:                []string{"m4", "m5"},
+			maxSurgeBreachToleration:           maxSurgeToleration(),
+			newMSPreflightCheckErrMessagesFunc: scaleUpBlockedByPreflightChecksUntilIteration(5),
+			expectedMachinesCreated:            2,
+			expectedMachinesDeleted:            3,
+			expectedOperations: []string{
+				"delete m1",
+				"delete m2",
+				"create m4",
+				"delete m3",
+				"create m5",
+			},
+		},
+		{
+			name:                                   "In-place rollout, 3 Replicas, maxSurge 0, MaxUnavailable 1, scale up blocked by preflight checks",
+			maxSurge:                               0,
+			maxUnavailable:                         1,
+			currentMachineNames:                    []string{"m1", "m2", "m3"},
+			desiredMachineNames:                    []string{"m1", "m2", "m3"},
+			overrideCanUpdateMachineSetInPlaceFunc: oldMSCanAlwaysUpdateInPlace,
+			newMSPreflightCheckErrMessagesFunc:     scaleUpBlockedByPreflightChecksUntilIteration(5),
+			expectedMachinesUpdatedInPlace:         3,
+			expectedOperations: []string{
+				"update in-place m1",
+				"update in-place m2",
+				"update in-place m3",
 			},
 		},
 
@@ -2935,6 +3143,10 @@ func runRollingUpdateTestCase(ctx context.Context, t *testing.T, tt rollingUpdat
 	for {
 		// Uncomment this to surface iterations fLogger.Logf("[Test] Iteration %d", i)
 
+		if tt.newMSPreflightCheckErrMessagesFunc != nil {
+			current.scaleUpPreflightCheckErrMessages = tt.newMSPreflightCheckErrMessagesFunc(i)
+		}
+
 		taskList := getTaskListRollingUpdate(current)
 		taskCount := len(taskList)
 		taskOrder := defaultTaskOrder(taskCount)
@@ -2980,6 +3192,10 @@ func runRollingUpdateTestCase(ctx context.Context, t *testing.T, tt rollingUpdat
 				// init the rollout planner and plan next step for a rollout.
 				err := p.init(ctx, metav1.Now(), current.machineDeployment, current.machineSets, current.machines(), true, true)
 				g.Expect(err).ToNot(HaveOccurred())
+
+				if p.newMS != nil && mdutil.GetReplicaCountForMachineSets(p.oldMSs) > 0 {
+					p.newMSPreflightCheckErrMessages = current.scaleUpPreflightCheckErrMessages
+				}
 
 				err = p.planRollingUpdate(ctx)
 				g.Expect(err).ToNot(HaveOccurred())
@@ -3106,6 +3322,15 @@ func oldMSCanAlwaysUpdateInPlace(_ int) func(_ context.Context, _, _ *clusterv1.
 			canUpdateMachineSet: true,
 			affectsAvailability: true,
 		}, nil
+	}
+}
+
+func scaleUpBlockedByPreflightChecksUntilIteration(iteration int) func(i int) []string {
+	return func(i int) []string {
+		if i < iteration {
+			return []string{"KubeadmControlPlane kcp1 is upgrading (\"ControlPlaneIsStable\" preflight check failed)"}
+		}
+		return nil
 	}
 }
 

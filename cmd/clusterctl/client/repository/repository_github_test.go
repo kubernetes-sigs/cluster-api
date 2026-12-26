@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -1153,4 +1154,62 @@ func Test_handleGithubErr(t *testing.T) {
 			g.Expect(got.Error()).To(Equal(tt.want.Error()))
 		})
 	}
+}
+
+func Test_gitHubRepository_httpGetFilesFromRelease(t *testing.T) {
+	retryableOperationInterval = 200 * time.Millisecond
+	retryableOperationTimeout = 1 * time.Second
+
+	// unblock is closed at the end of the test, so a handler that never answers can return
+	// and the test server can be closed.
+	unblock := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/o/r/releases/download/v0.4.1/file.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "content")
+	})
+	mux.HandleFunc("/o/r/releases/download/v0.4.1/never-answers.yaml", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	defer close(unblock)
+
+	originalBaseURL := gitHubReleaseDownloadBaseURL
+	gitHubReleaseDownloadBaseURL = server.URL
+	defer func() { gitHubReleaseDownloadBaseURL = originalBaseURL }()
+
+	repo := &gitHubRepository{owner: "o", repository: "r"}
+
+	t.Run("downloads the file", func(t *testing.T) {
+		g := NewWithT(t)
+
+		content, err := repo.httpGetFilesFromRelease(t.Context(), "v0.4.1", "file.yaml")
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(string(content)).To(Equal("content"))
+	})
+
+	t.Run("returns errNotFound if the file does not exist", func(t *testing.T) {
+		g := NewWithT(t)
+
+		_, err := repo.httpGetFilesFromRelease(t.Context(), "v0.4.1", "does-not-exist.yaml")
+		g.Expect(err).To(MatchError(errNotFound))
+	})
+
+	t.Run("returns an error instead of blocking if the server never answers", func(t *testing.T) {
+		g := NewWithT(t)
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := repo.httpGetFilesFromRelease(t.Context(), "v0.4.1", "never-answers.yaml")
+			errCh <- err
+		}()
+
+		// The request has to be cancelled when retryableOperationTimeout expires.
+		var err error
+		g.Eventually(errCh, 5*time.Second).Should(Receive(&err))
+		g.Expect(err).To(HaveOccurred())
+	})
 }

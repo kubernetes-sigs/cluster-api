@@ -35,7 +35,9 @@ import (
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 	"sigs.k8s.io/cluster-api/controllers/external"
 	"sigs.k8s.io/cluster-api/internal/contract"
+	"sigs.k8s.io/cluster-api/internal/util/inplace"
 	"sigs.k8s.io/cluster-api/pkg/features"
+	"sigs.k8s.io/cluster-api/util/collections"
 	logutil "sigs.k8s.io/cluster-api/util/log"
 )
 
@@ -93,7 +95,7 @@ func (r *Reconciler) runPreflightChecks(ctx context.Context, cluster *clusterv1.
 	preflightCheckErrs := []preflightCheckErrorMessage{}
 	// Run the control-plane-stable preflight check.
 	if shouldRun(r.PreflightChecks, skipped, clusterv1.MachineSetPreflightCheckControlPlaneIsStable) {
-		preflightCheckErr, err := r.controlPlaneStablePreflightCheck(controlPlane, cluster, *cpVersion)
+		preflightCheckErr, err := r.controlPlaneStablePreflightCheck(ctx, controlPlane, cluster, *cpVersion)
 		if err != nil {
 			errList = append(errList, err)
 		}
@@ -157,7 +159,7 @@ func shouldRun(preflightChecks, skippedPreflightChecks sets.Set[clusterv1.Machin
 		(!skippedPreflightChecks.Has(clusterv1.MachineSetPreflightCheckAll) && !skippedPreflightChecks.Has(preflightCheck))
 }
 
-func (r *Reconciler) controlPlaneStablePreflightCheck(controlPlane *unstructured.Unstructured, cluster *clusterv1.Cluster, controlPlaneVersion string) (preflightCheckErrorMessage, error) {
+func (r *Reconciler) controlPlaneStablePreflightCheck(ctx context.Context, controlPlane *unstructured.Unstructured, cluster *clusterv1.Cluster, controlPlaneVersion string) (preflightCheckErrorMessage, error) {
 	cpKlogRef := klog.KRef(controlPlane.GetNamespace(), controlPlane.GetName())
 
 	if features.Gates.Enabled(features.ClusterTopology) && cluster.Spec.Topology.IsDefined() {
@@ -190,6 +192,13 @@ func (r *Reconciler) controlPlaneStablePreflightCheck(controlPlane *unstructured
 	isUpgrading, err := contract.ControlPlane().IsUpgrading(controlPlane)
 	if err != nil {
 		return nil, pkgerrors.Wrapf(err, "failed to perform %q preflight check: failed to check if the %s %s is upgrading", clusterv1.MachineSetPreflightCheckControlPlaneIsStable, controlPlane.GetKind(), cpKlogRef)
+	}
+	if !isUpgrading && features.Gates.Enabled(features.InPlaceUpdates) {
+		machines, err := collections.GetControlPlaneMachinesForCluster(ctx, r.Client, cluster)
+		if err != nil {
+			return nil, pkgerrors.Wrapf(err, "failed to perform %q preflight check: failed to check in-place updates for Cluster %s", clusterv1.MachineSetPreflightCheckControlPlaneIsStable, klog.KObj(cluster))
+		}
+		isUpgrading = machines.Filter(inplace.IsUpdateInProgress).Len() > 0
 	}
 	if isUpgrading {
 		return new(fmt.Sprintf("%s %s is upgrading (%q preflight check failed)", controlPlane.GetKind(), controlPlane.GetName(), clusterv1.MachineSetPreflightCheckControlPlaneIsStable)), nil

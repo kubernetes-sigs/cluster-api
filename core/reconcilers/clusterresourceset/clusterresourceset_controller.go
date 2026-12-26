@@ -48,6 +48,7 @@ import (
 	v1beta1conditions "sigs.k8s.io/cluster-api/util/conditions/deprecated/v1beta1"
 	capicontrollerutil "sigs.k8s.io/cluster-api/util/controller"
 	"sigs.k8s.io/cluster-api/util/finalizers"
+	logutil "sigs.k8s.io/cluster-api/util/log"
 	"sigs.k8s.io/cluster-api/util/patch"
 	"sigs.k8s.io/cluster-api/util/paused"
 	"sigs.k8s.io/cluster-api/util/predicates"
@@ -55,6 +56,9 @@ import (
 
 // ErrSecretTypeNotSupported signals that a Secret is not supported.
 var ErrSecretTypeNotSupported = pkgerrors.New("unsupported secret type")
+
+// logRateLimitInterval is the interval at which log lines repeated on every reconcile while waiting for something are logged.
+const logRateLimitInterval = time.Minute
 
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;patch;update;delete
@@ -68,6 +72,8 @@ type Reconciler struct {
 
 	// WatchFilterValue is the label value used to filter events prior to reconciliation.
 	WatchFilterValue string
+
+	logRateLimiter *logutil.Limiter
 }
 
 // SetupWithManager sets up the reconciler with the Manager.
@@ -114,6 +120,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opt
 		return pkgerrors.Wrap(err, "failed setting up with a controller manager")
 	}
 
+	r.logRateLimiter = logutil.New(ctx)
 	return nil
 }
 
@@ -187,9 +194,36 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	errs := []error{}
+	clustersWaitingForConnection := []*clusterv1.Cluster{}
 	for _, cluster := range clusters {
-		if err := r.ApplyClusterResourceSet(ctx, cluster, clusterResourceSet); err != nil {
+		waitingForConnection, err := r.ApplyClusterResourceSet(ctx, cluster, clusterResourceSet)
+		if err != nil {
 			errs = append(errs, err)
+		}
+		if waitingForConnection {
+			clustersWaitingForConnection = append(clustersWaitingForConnection, cluster)
+		}
+	}
+
+	// Note: The ResourcesApplied conditions are set after all the clusters have been processed, because they surface
+	// whether resources are applied to all matching clusters.
+	// Note: Errors take precedence, ApplyClusterResourceSet already set the conditions for them.
+	if len(errs) == 0 && len(clusters) > 0 {
+		if len(clustersWaitingForConnection) > 0 {
+			v1beta1conditions.MarkFalse(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition, addonsv1.RemoteClusterClientFailedV1Beta1Reason, clusterv1.ConditionSeverityWarning, "%s", waitingForConnectionMessage(clustersWaitingForConnection))
+			conditions.Set(clusterResourceSet, metav1.Condition{
+				Type:    addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status:  metav1.ConditionFalse,
+				Reason:  addonsv1.ClusterResourceSetResourcesNotAppliedReason,
+				Message: waitingForConnectionMessage(clustersWaitingForConnection),
+			})
+		} else {
+			v1beta1conditions.MarkTrue(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition)
+			conditions.Set(clusterResourceSet, metav1.Condition{
+				Type:   addonsv1.ClusterResourceSetResourcesAppliedCondition,
+				Status: metav1.ConditionTrue,
+				Reason: addonsv1.ClusterResourceSetResourcesAppliedReason,
+			})
 		}
 	}
 
@@ -215,6 +249,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// waitingForConnectionMessage returns the message of the ResourcesApplied condition for the clusters waiting for
+// connection, listing at most 3 of them.
+func waitingForConnectionMessage(clusters []*clusterv1.Cluster) string {
+	kind := "Cluster"
+	if len(clusters) > 1 {
+		kind = "Clusters"
+	}
+	return fmt.Sprintf("Waiting for connection to %s %s to apply resources", kind, logutil.ListToString(clusters, func(c *clusterv1.Cluster) string { return c.Name }, 3))
 }
 
 // reconcileDelete removes the deleted ClusterResourceSet from all the ClusterResourceSetBindings it is added to.
@@ -294,8 +338,10 @@ func (r *Reconciler) getClustersByClusterResourceSetSelector(ctx context.Context
 // It applies resources best effort and continue on scenarios like: unsupported resource types, failure during creation, missing resources.
 // In Reconcile strategy, resources are re-applied to a particular cluster when their definition changes. The hash in ClusterResourceSetBinding is used to check
 // if a resource has changed or not.
+// If the connection to the cluster is down and a resource that needs to be applied was never applied to the cluster,
+// it returns waitingForConnection true.
 // TODO: If a resource already exists in the cluster but not applied by ClusterResourceSet, the resource will be updated ?
-func (r *Reconciler) ApplyClusterResourceSet(ctx context.Context, cluster *clusterv1.Cluster, clusterResourceSet *addonsv1.ClusterResourceSet) (rerr error) {
+func (r *Reconciler) ApplyClusterResourceSet(ctx context.Context, cluster *clusterv1.Cluster, clusterResourceSet *addonsv1.ClusterResourceSet) (waitingForConnection bool, rerr error) {
 	log := ctrl.LoggerFrom(ctx, "Cluster", klog.KObj(cluster))
 	ctx = ctrl.LoggerInto(ctx, log)
 
@@ -342,13 +388,13 @@ func (r *Reconciler) ApplyClusterResourceSet(ctx context.Context, cluster *clust
 		objList[i] = unstructuredObj
 	}
 	if len(errList) > 0 {
-		return kerrors.NewAggregate(errList)
+		return false, kerrors.NewAggregate(errList)
 	}
 
 	// Get ClusterResourceSetBinding object for the cluster.
 	clusterResourceSetBinding, err := r.getOrCreateClusterResourceSetBinding(ctx, cluster, clusterResourceSet)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	patch := client.MergeFromWithOptions(clusterResourceSetBinding.DeepCopy(), client.MergeFromWithOptimisticLock{})
@@ -372,19 +418,9 @@ func (r *Reconciler) ApplyClusterResourceSet(ctx context.Context, cluster *clust
 
 	resourceSetBinding := clusterResourceSetBinding.GetOrCreateBinding(clusterResourceSet)
 
-	remoteClient, err := r.ClusterCache.GetClient(ctx, util.ObjectKey(cluster))
-	if err != nil {
-		v1beta1conditions.MarkFalse(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition, addonsv1.RemoteClusterClientFailedV1Beta1Reason, clusterv1.ConditionSeverityError, "%s", err.Error())
-		conditions.Set(clusterResourceSet, metav1.Condition{
-			Type:    addonsv1.ClusterResourceSetResourcesAppliedCondition,
-			Status:  metav1.ConditionFalse,
-			Reason:  clusterv1.InternalErrorReason,
-			Message: "Please check controller logs for errors",
-		})
-		return err
-	}
-
-	// Iterate all resources and apply them to the cluster and update the resource status in the ClusterResourceSetBinding object.
+	// Compute what has to be applied before getting a remote client, so it is possible to decide
+	// what to do when the connection to the cluster is down.
+	resourceScopes := make([]resourceReconcileScope, len(clusterResourceSet.Spec.Resources))
 	for i, resource := range clusterResourceSet.Spec.Resources {
 		unstructuredObj := objList[i]
 		if unstructuredObj == nil {
@@ -402,6 +438,53 @@ func (r *Reconciler) ApplyClusterResourceSet(ctx context.Context, cluster *clust
 			})
 
 			errList = append(errList, err)
+			continue
+		}
+		resourceScopes[i] = resourceScope
+	}
+
+	// Short circuit if the connection to the cluster is down, because resources cannot be applied.
+	// Note: It is not required to requeue, because the controller will get an event as soon as the connection is created.
+	if len(errList) == 0 && !r.ClusterCache.Connected(ctx, util.ObjectKey(cluster)) {
+		resourcesToReconcile := false
+		for i, resourceScope := range resourceScopes {
+			if resourceScope == nil || !resourceScope.needsApply() {
+				continue
+			}
+			// The ResourcesApplied condition surfaces whether resources are applied to all matching clusters, so it reports
+			// clusters waiting for connection only if a resource was never applied to them.
+			if !resourceSetBinding.IsApplied(clusterResourceSet.Spec.Resources[i]) {
+				return true, nil
+			}
+			resourcesToReconcile = true
+		}
+
+		// Note: Resources that were already applied at least once, but must be applied again because they changed
+		// (Reconcile strategy), are only logged, because they are still applied to the cluster.
+		if resourcesToReconcile {
+			r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForConnectionKey(clusterResourceSet, cluster), "Waiting for connection to reconcile ClusterResourceSet resources")
+		}
+		return false, nil
+	}
+	r.logRateLimiter.Forget(waitingForConnectionKey(clusterResourceSet, cluster))
+
+	remoteClient, err := r.ClusterCache.GetClient(ctx, util.ObjectKey(cluster))
+	if err != nil {
+		v1beta1conditions.MarkFalse(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition, addonsv1.RemoteClusterClientFailedV1Beta1Reason, clusterv1.ConditionSeverityError, "%s", err.Error())
+		conditions.Set(clusterResourceSet, metav1.Condition{
+			Type:    addonsv1.ClusterResourceSetResourcesAppliedCondition,
+			Status:  metav1.ConditionFalse,
+			Reason:  clusterv1.InternalErrorReason,
+			Message: "Please check controller logs for errors",
+		})
+		return false, err
+	}
+
+	// Iterate all resources and apply them to the cluster and update the resource status in the ClusterResourceSetBinding object.
+	for i, resource := range clusterResourceSet.Spec.Resources {
+		resourceScope := resourceScopes[i]
+		if resourceScope == nil {
+			// Continue, errors for resources that could not be retrieved or parsed are already handled.
 			continue
 		}
 
@@ -442,17 +525,14 @@ func (r *Reconciler) ApplyClusterResourceSet(ctx context.Context, cluster *clust
 		})
 	}
 	if len(errList) > 0 {
-		return kerrors.NewAggregate(errList)
+		return false, kerrors.NewAggregate(errList)
 	}
 
-	v1beta1conditions.MarkTrue(clusterResourceSet, addonsv1.ResourcesAppliedV1Beta1Condition)
-	conditions.Set(clusterResourceSet, metav1.Condition{
-		Type:   addonsv1.ClusterResourceSetResourcesAppliedCondition,
-		Status: metav1.ConditionTrue,
-		Reason: addonsv1.ClusterResourceSetResourcesAppliedReason,
-	})
+	return false, nil
+}
 
-	return nil
+func waitingForConnectionKey(clusterResourceSet *addonsv1.ClusterResourceSet, cluster *clusterv1.Cluster) logutil.Key {
+	return logutil.NewKey("WaitingForConnection", logutil.WithObjects(clusterResourceSet, cluster))
 }
 
 // getResource retrieves the requested resource and convert it to unstructured type.

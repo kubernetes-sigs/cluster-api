@@ -49,6 +49,9 @@ func isStatusEndpoint(req *restful.Request) bool {
 }
 
 // hasStatus returns true if the kind has a status, like the kinds that have a status subresource in a real API server.
+// Note: The kind must be registered in the scheme. This holds for every kind the server serves, because the create and
+// update handlers also need its type; an unregistered kind returns an error instead of silently skipping the
+// status handling.
 func hasStatus(scheme *runtime.Scheme, gvk schema.GroupVersionKind) (bool, error) {
 	obj, err := scheme.New(gvk)
 	if err != nil {

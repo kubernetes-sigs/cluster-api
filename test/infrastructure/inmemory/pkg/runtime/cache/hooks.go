@@ -78,7 +78,8 @@ func generationChanges(oldObj, newObj client.Object) bool {
 }
 
 // specOf returns the spec of an object in its unstructured form, so that typed and unstructured objects can be compared.
-// Note: Objects can be stored as typed or as unstructured depending on the request that created or updated them.
+// Note: A tracked object is typed or unstructured depending on the last write, so both forms are compared through
+// their unstructured representation.
 func specOf(obj client.Object) (any, bool, error) {
 	content, ok := obj.(runtime.Unstructured)
 	if ok {

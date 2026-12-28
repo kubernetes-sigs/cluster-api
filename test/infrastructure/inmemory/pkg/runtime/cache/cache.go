@@ -91,7 +91,11 @@ type cache struct {
 }
 
 type resourceGroupTracker struct {
-	lock    sync.RWMutex
+	lock sync.RWMutex
+	// objects tracks the objects of the resource group.
+	// Note: Objects are keyed by GVK and name, not by Go type, so a typed write and an unstructured write
+	// to the same object replace each other. The tracked object has the form of the last write, and Get converts it
+	// to the form requested by the caller.
 	objects map[schema.GroupVersionKind]map[types.NamespacedName]client.Object
 	// ownedObjects tracks ownership. Key is the owner, values are the owned objects.
 	ownedObjects        map[ownReference]map[ownReference]struct{}

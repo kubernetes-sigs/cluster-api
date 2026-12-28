@@ -585,6 +585,33 @@ func Test_cache_client(t *testing.T) {
 			g.Expect(patched.GetGeneration()).To(Equal(int64(3)))
 		})
 
+		t.Run("typed and unstructured writes replace the same object", func(t *testing.T) {
+			g := NewWithT(t)
+
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "mixed-forms"}, Spec: corev1.NodeSpec{ProviderID: "typed"}}
+			g.Expect(c.Create("foo", node)).To(Succeed())
+
+			// An unstructured update of the same Node replaces the typed one.
+			content := &unstructured.Unstructured{}
+			content.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Node"))
+			g.Expect(c.Get("foo", types.NamespacedName{Name: "mixed-forms"}, content)).To(Succeed())
+			g.Expect(unstructured.SetNestedField(content.Object, "unstructured", "spec", "providerID")).To(Succeed())
+			g.Expect(c.Update("foo", content)).To(Succeed())
+
+			// The object can be read in both forms.
+			got := &corev1.Node{}
+			g.Expect(c.Get("foo", types.NamespacedName{Name: "mixed-forms"}, got)).To(Succeed())
+			g.Expect(got.Spec.ProviderID).To(Equal("unstructured"))
+
+			// A typed update replaces the unstructured one.
+			got.Spec.ProviderID = "typed-again"
+			g.Expect(c.Update("foo", got)).To(Succeed())
+			g.Expect(c.Get("foo", types.NamespacedName{Name: "mixed-forms"}, content)).To(Succeed())
+			providerID, _, err := unstructured.NestedString(content.Object, "spec", "providerID")
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(providerID).To(Equal("typed-again"))
+		})
+
 		t.Run("update - UID is immutable", func(t *testing.T) {
 			g := NewWithT(t)
 

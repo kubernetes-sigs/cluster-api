@@ -638,11 +638,33 @@ func TestAPI_statusSubresource(t *testing.T) {
 			g.Expect(c.Patch(ctx, obj, patchWithFields(3, nil))).To(Succeed())
 			expectFields(3, 2)
 
-			// Patch on the status endpoint => the spec in the patch is ignored, the metadata can change.
+			// Patch on the main endpoint => the metadata can change.
 			obj = getObject()
-			g.Expect(c.Status().Patch(ctx, obj, patchWithFields(4, map[string]any{"foo": "bar"}))).To(Succeed())
-			expectFields(3, 4)
+			g.Expect(c.Patch(ctx, obj, patchWithFields(3, map[string]any{"foo": "bar"}))).To(Succeed())
 			g.Expect(getObject().GetLabels()).To(HaveKeyWithValue("foo", "bar"))
+
+			// Patch on the status endpoint => the spec and the metadata in the patch are ignored.
+			obj = getObject()
+			g.Expect(c.Status().Patch(ctx, obj, patchWithFields(4, map[string]any{"foo": "changed", "baz": "qux"}))).To(Succeed())
+			expectFields(3, 4)
+			g.Expect(getObject().GetLabels()).To(Equal(map[string]string{"foo": "bar"}))
+
+			// Update on the status endpoint => the metadata in the request is ignored.
+			obj = getObject()
+			setFields(obj, 5)
+			obj.SetLabels(map[string]string{"foo": "changed"})
+			g.Expect(c.Status().Update(ctx, obj)).To(Succeed())
+			expectFields(3, 5)
+			g.Expect(getObject().GetLabels()).To(Equal(map[string]string{"foo": "bar"}))
+
+			// Update on the status endpoint with a stale resourceVersion => conflict, even if the metadata is ignored.
+			stale := getObject()
+			fresh := getObject()
+			setFields(fresh, 6)
+			g.Expect(c.Status().Update(ctx, fresh)).To(Succeed())
+			setFields(stale, 7)
+			g.Expect(apierrors.IsConflict(c.Status().Update(ctx, stale))).To(BeTrue())
+			expectFields(3, 6)
 
 			// Get on the status endpoint => returns the whole object.
 			statusObj := newObject()

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/emicklei/go-restful/v3"
@@ -34,8 +35,11 @@ import (
 )
 
 const (
-	specField   = "spec"
-	statusField = "status"
+	specField     = "spec"
+	statusField   = "status"
+	metadataField = "metadata"
+
+	resourceVersionField = "resourceVersion"
 )
 
 // isStatusEndpoint returns true if the request has been routed to the status subresource of a resource.
@@ -62,32 +66,34 @@ func hasStatus(scheme *runtime.Scheme, gvk schema.GroupVersionKind) (bool, error
 	return ok && strings.Split(f.Tag.Get("json"), ",")[0] == statusField, nil
 }
 
-// readOnlyField returns the top level field a write request cannot change, like a real API server does:
+// readOnlyFields returns the top level fields a write request cannot change, like a real API server does:
 //   - the main endpoint of a kind with a status cannot change the status;
-//   - the status endpoint cannot change the spec.
+//   - the status endpoint cannot change the spec and the metadata (except for the resourceVersion, used for optimistic concurrency).
 //
-// It returns an empty string if there is nothing to restrict, and a NotFound error if the request targets
+// It returns no fields if there is nothing to restrict, and a NotFound error if the request targets
 // the status endpoint of a kind that does not have a status.
-func (h *apiServerHandler) readOnlyField(req *restful.Request, gvk schema.GroupVersionKind) (string, error) {
+func (h *apiServerHandler) readOnlyFields(req *restful.Request, gvk schema.GroupVersionKind) ([]string, error) {
 	kindHasStatus, err := hasStatus(h.manager.GetScheme(), gvk)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if isStatusEndpoint(req) {
 		if !kindHasStatus {
-			return "", notFoundError(fmt.Sprintf("%s does not have a status subresource", gvk.Kind))
+			return nil, notFoundError(fmt.Sprintf("%s does not have a status subresource", gvk.Kind))
 		}
-		return specField, nil
+		return []string{specField, metadataField}, nil
 	}
 	if kindHasStatus {
-		return statusField, nil
+		return []string{statusField}, nil
 	}
-	return "", nil
+	return nil, nil
 }
 
-// restoreStoredField returns a copy of updated where the given top level field is the one of the stored object.
-func restoreStoredField(ctx context.Context, reader inmemoryclient.Reader, scheme *runtime.Scheme, gvk schema.GroupVersionKind, updated client.Object, field string) (client.Object, error) {
+// restoreStoredFields returns a copy of updated where the given top level fields are the ones of the stored object.
+// Note: The resourceVersion of the request is kept even when the metadata is restored, so the update is still checked
+// for conflicts.
+func restoreStoredFields(ctx context.Context, reader inmemoryclient.Reader, scheme *runtime.Scheme, gvk schema.GroupVersionKind, updated client.Object, fields ...string) (client.Object, error) {
 	stored := &unstructured.Unstructured{}
 	stored.SetAPIVersion(gvk.GroupVersion().String())
 	stored.SetKind(gvk.Kind)
@@ -99,10 +105,17 @@ func restoreStoredField(ctx context.Context, reader inmemoryclient.Reader, schem
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert %s %s to unstructured: %w", gvk.Kind, client.ObjectKeyFromObject(updated), err)
 	}
-	if storedValue, ok := stored.Object[field]; ok {
-		updatedContent[field] = runtime.DeepCopyJSONValue(storedValue)
-	} else {
-		delete(updatedContent, field)
+	for _, field := range fields {
+		if storedValue, ok := stored.Object[field]; ok {
+			updatedContent[field] = runtime.DeepCopyJSONValue(storedValue)
+		} else {
+			delete(updatedContent, field)
+		}
+	}
+	if slices.Contains(fields, metadataField) {
+		if err := unstructured.SetNestedField(updatedContent, updated.GetResourceVersion(), metadataField, resourceVersionField); err != nil {
+			return nil, fmt.Errorf("failed to set the resourceVersion of %s %s: %w", gvk.Kind, client.ObjectKeyFromObject(updated), err)
+		}
 	}
 
 	restored, err := scheme.New(gvk)
@@ -115,13 +128,25 @@ func restoreStoredField(ctx context.Context, reader inmemoryclient.Reader, schem
 	return restored.(client.Object), nil
 }
 
-// removeFieldFromPatch drops the given top level field from a merge patch or a strategic merge patch.
-func removeFieldFromPatch(patchData []byte, field string) ([]byte, error) {
+// removeFieldsFromPatch drops the given top level fields from a merge patch or a strategic merge patch.
+// Note: For the metadata only the resourceVersion is kept, so a patch can still be checked for conflicts.
+func removeFieldsFromPatch(patchData []byte, fields ...string) ([]byte, error) {
 	patch := map[string]any{}
 	if err := json.Unmarshal(patchData, &patch); err != nil {
 		return nil, apierrors.NewBadRequest(fmt.Sprintf("failed to decode the patch: %v", err))
 	}
-	delete(patch, field)
+	for _, field := range fields {
+		if field != metadataField {
+			delete(patch, field)
+			continue
+		}
+		metadata, _ := patch[metadataField].(map[string]any)
+		if resourceVersion, ok := metadata[resourceVersionField]; ok {
+			patch[metadataField] = map[string]any{resourceVersionField: resourceVersion}
+		} else {
+			delete(patch, metadataField)
+		}
+	}
 
 	patchData, err := json.Marshal(patch)
 	if err != nil {

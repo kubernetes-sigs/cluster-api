@@ -436,7 +436,7 @@ func (h *apiServerHandler) apiV1Get(req *restful.Request, resp *restful.Response
 
 	// Note: Get returns the whole object on both the main and the status endpoint, the check is only about
 	// the status endpoint of a kind without a status.
-	if _, err := h.readOnlyField(req, *gvk); err != nil {
+	if _, err := h.readOnlyFields(req, *gvk); err != nil {
 		writeError(resp, err)
 		return
 	}
@@ -478,8 +478,8 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 		return
 	}
 
-	// Gets the field the request cannot change (spec for the status endpoint, status for the main endpoint).
-	readOnlyField, err := h.readOnlyField(req, *gvk)
+	// Gets the fields the request cannot change (spec and metadata for the status endpoint, status for the main endpoint).
+	readOnlyFields, err := h.readOnlyFields(req, *gvk)
 	if err != nil {
 		writeError(resp, err)
 		return
@@ -506,8 +506,8 @@ func (h *apiServerHandler) apiV1Update(req *restful.Request, resp *restful.Respo
 	obj := newObj.(client.Object)
 	// TODO: consider check vs enforce for namespace on the object - namespace on the request path
 	obj.SetNamespace(req.PathParameter("namespace"))
-	if readOnlyField != "" {
-		obj, err = restoreStoredField(ctx, inmemoryClient, h.manager.GetScheme(), *gvk, obj, readOnlyField)
+	if len(readOnlyFields) > 0 {
+		obj, err = restoreStoredFields(ctx, inmemoryClient, h.manager.GetScheme(), *gvk, obj, readOnlyFields...)
 		if err != nil {
 			writeError(resp, err)
 			return
@@ -543,8 +543,8 @@ func (h *apiServerHandler) apiV1Patch(req *restful.Request, resp *restful.Respon
 		return
 	}
 
-	// Gets the field the request cannot change (spec for the status endpoint, status for the main endpoint).
-	readOnlyField, err := h.readOnlyField(req, *gvk)
+	// Gets the fields the request cannot change (spec and metadata for the status endpoint, status for the main endpoint).
+	readOnlyFields, err := h.readOnlyFields(req, *gvk)
 	if err != nil {
 		writeError(resp, err)
 		return
@@ -554,8 +554,8 @@ func (h *apiServerHandler) apiV1Patch(req *restful.Request, resp *restful.Respon
 	defer func() { _ = req.Request.Body.Close() }()
 	// TODO: should we really ignore this error?
 	patchData, _ := io.ReadAll(req.Request.Body)
-	if readOnlyField != "" {
-		patchData, err = removeFieldFromPatch(patchData, readOnlyField)
+	if len(readOnlyFields) > 0 {
+		patchData, err = removeFieldsFromPatch(patchData, readOnlyFields...)
 		if err != nil {
 			writeError(resp, err)
 			return

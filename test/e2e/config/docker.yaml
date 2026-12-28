@@ -169,8 +169,8 @@ providers:
         new: --metrics-addr=:8080
     files:
       - sourcePath: "../data/shared/v1.15/metadata.yaml"
-      - sourcePath: "../data/infrastructure-docker/v1.15/cluster-template-in-memory-topology.yaml"
-      - sourcePath: "../data/infrastructure-docker/v1.15/clusterclass-in-memory.yaml"
+      - sourcePath: "../data/infrastructure-docker/v1.15/cluster-template-in-memory-topology-templaterefs.yaml"
+      - sourcePath: "../data/infrastructure-docker/v1.15/clusterclass-in-memory-templaterefs.yaml"
   - name: v1.16.99 # next; use manifest from source files
     value: ../../../test/infrastructure/docker/config/default
     files:

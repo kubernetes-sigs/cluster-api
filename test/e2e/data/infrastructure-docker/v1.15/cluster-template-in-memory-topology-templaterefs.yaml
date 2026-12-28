@@ -14,7 +14,7 @@ spec:
       - ${DOCKER_SERVICE_CIDRS}
   topology:
     classRef:
-      name: in-memory
+      name: in-memory-templaterefs
       namespace: ${CLUSTER_CLASS_NAMESPACE:-${NAMESPACE}}
     controlPlane:
       deletion:
@@ -69,8 +69,3 @@ spec:
               maxSurge: ${MD_MAX_SURGE:-20%}
               maxUnavailable: ${MD_MAX_UNAVAILABLE:-0}
             type: RollingUpdate
-    variables:
-      - name: kubeadmControlPlaneMaxSurge
-        value: "${KUBEADM_CONTROL_PLANE_MAX_SURGE:-1}"
-      - name: imageRepository
-        value: "kindest"

@@ -145,7 +145,7 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.15=>cu
 			InitWithKubernetesVersion:            "v1.37.0", // TODO: bump to v1.38.0 once the kind v1.38 image is available
 			WorkloadKubernetesVersion:            "v1.37.0", // TODO: bump to v1.38.0 once the kind v1.38 image is available
 			MgmtFlavor:                           "topology",
-			WorkloadFlavor:                       "in-memory-topology",
+			WorkloadFlavor:                       "in-memory-topology-templaterefs",
 			UseKindForManagementCluster:          false, // Using false for one test case to ensure this code path of the test keeps working.
 			PreCleanupManagementClusterProviders: dumpAdditionalResources,
 		}
@@ -184,7 +184,7 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.15=>cu
 			InitWithKubernetesVersion:            initKubernetesVersion,
 			WorkloadKubernetesVersion:            "v1.37.0", // TODO: bump to v1.38.0 once the kind v1.38 image is available
 			MgmtFlavor:                           "topology",
-			WorkloadFlavor:                       "in-memory-topology",
+			WorkloadFlavor:                       "in-memory-topology-templaterefs",
 			UseKindForManagementCluster:          true,
 			PreCleanupManagementClusterProviders: dumpAdditionalResources,
 		}

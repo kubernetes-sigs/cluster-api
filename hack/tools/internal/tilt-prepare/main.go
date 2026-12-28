@@ -71,7 +71,7 @@ const (
 
 var (
 	// defaultProviderVersion defines the default version to be used for the provider CR if no version is specified in the tilt-provider.yaml|json file.
-	defaultProviderVersion = "v1.15.99"
+	defaultProviderVersion = "v1.16.99"
 
 	// providers is a data struct that mirrors a subset of info from the providers struct in the tilt file
 	// which is containing "hard-coded" tilt-provider.yaml files for the providers managed in the Cluster API repository.

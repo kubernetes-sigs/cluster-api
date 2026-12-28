@@ -2577,6 +2577,8 @@ func TestComputeDesiredMachine(t *testing.T) {
 	tests := []struct {
 		name             string
 		templateDeletion clusterv1.MachineDeletionSpec
+		conditions       []string
+		gates            []clusterv1.MachineReadinessGate
 		existingMachine  *clusterv1.Machine
 		wantName         string
 		wantUID          types.UID
@@ -2602,6 +2604,15 @@ func TestComputeDesiredMachine(t *testing.T) {
 			},
 			wantName: "existing-machine",
 			wantUID:  "existing-machine-uid",
+		},
+		{
+			name:       "copy additional Node conditions and readiness gates without sharing the template lists",
+			conditions: []string{"FrequentKubeletRestart"},
+			gates: []clusterv1.MachineReadinessGate{{
+				ConditionType: clusterv1.MachineNodeConditionPrefix + "FrequentKubeletRestart",
+				Polarity:      clusterv1.NegativePolarityCondition,
+			}},
+			wantName: infraMachineName,
 		},
 		{
 			name:     "leave deletion settings empty when they are not set in the MachinePool template",
@@ -2630,7 +2641,9 @@ func TestComputeDesiredMachine(t *testing.T) {
 							},
 						},
 						Spec: clusterv1.MachineSpec{
-							Deletion: tt.templateDeletion,
+							Deletion:                 tt.templateDeletion,
+							AdditionalNodeConditions: tt.conditions,
+							ReadinessGates:           tt.gates,
 						},
 					},
 				},
@@ -2646,7 +2659,9 @@ func TestComputeDesiredMachine(t *testing.T) {
 					Kind:     infraGVK.Kind,
 					Name:     infraMachineName,
 				},
-				Deletion: tt.templateDeletion,
+				Deletion:                 tt.templateDeletion,
+				AdditionalNodeConditions: tt.conditions,
+				ReadinessGates:           tt.gates,
 			}
 
 			r := &Reconciler{}
@@ -2666,6 +2681,14 @@ func TestComputeDesiredMachine(t *testing.T) {
 				"custom-annotation": "custom-value",
 			}))
 			g.Expect(desiredMachine.Spec).To(BeComparableTo(expectedSpec))
+			if len(tt.conditions) > 0 {
+				desiredMachine.Spec.AdditionalNodeConditions[0] = "Changed"
+				g.Expect(mp.Spec.Template.Spec.AdditionalNodeConditions[0]).To(Equal("FrequentKubeletRestart"))
+			}
+			if len(tt.gates) > 0 {
+				desiredMachine.Spec.ReadinessGates[0].ConditionType = "Changed"
+				g.Expect(mp.Spec.Template.Spec.ReadinessGates[0].ConditionType).To(Equal(clusterv1.MachineNodeConditionPrefix + "FrequentKubeletRestart"))
+			}
 		})
 	}
 }

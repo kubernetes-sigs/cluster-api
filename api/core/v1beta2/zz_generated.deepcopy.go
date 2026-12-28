@@ -3565,6 +3565,11 @@ func (in *MachineSpec) DeepCopyInto(out *MachineSpec) {
 		*out = make([]MachineReadinessGate, len(*in))
 		copy(*out, *in)
 	}
+	if in.AdditionalNodeConditions != nil {
+		in, out := &in.AdditionalNodeConditions, &out.AdditionalNodeConditions
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Deletion.DeepCopyInto(&out.Deletion)
 	if in.Taints != nil {
 		in, out := &in.Taints, &out.Taints

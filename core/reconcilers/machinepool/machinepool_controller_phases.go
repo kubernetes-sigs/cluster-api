@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	pkgerrors "github.com/pkg/errors"
@@ -602,8 +603,10 @@ func (r *Reconciler) computeDesiredMachine(mp *clusterv1.MachinePool, infraMachi
 			},
 			InfrastructureRef: infraRef,
 			Version:           kubernetesVersion,
-			// The MachinePool template is the source of truth for deletion timeouts, so propagate them to the Machine.
-			Deletion: *mp.Spec.Template.Spec.Deletion.DeepCopy(),
+			// Clone template settings so the desired Machine can be updated independently.
+			Deletion:                 *mp.Spec.Template.Spec.Deletion.DeepCopy(),
+			ReadinessGates:           slices.Clone(mp.Spec.Template.Spec.ReadinessGates),
+			AdditionalNodeConditions: slices.Clone(mp.Spec.Template.Spec.AdditionalNodeConditions),
 		},
 	}
 

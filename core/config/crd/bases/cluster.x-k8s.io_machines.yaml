@@ -67,6 +67,21 @@ spec:
           spec:
             description: spec is the desired state of Machine.
             properties:
+              additionalNodeConditions:
+                description: |-
+                  additionalNodeConditions lists unqualified Node condition types to report on the Machine.
+                  The controller publishes each type under node.cluster.x-k8s.io/ to avoid overwriting
+                  other Machine conditions. A missing Node condition is reported as Unknown.
+                  To include it in Machine readiness, use the prefixed type in readinessGates.
+                items:
+                  maxLength: 63
+                  minLength: 1
+                  pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
+                  type: string
+                maxItems: 8
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
               bootstrap:
                 description: |-
                   bootstrap is a reference to a local struct which encapsulates
@@ -831,6 +846,21 @@ spec:
           spec:
             description: spec is the desired state of Machine.
             properties:
+              additionalNodeConditions:
+                description: |-
+                  additionalNodeConditions lists unqualified Node condition types to report on the Machine.
+                  The controller publishes each type under node.cluster.x-k8s.io/ to avoid overwriting
+                  other Machine conditions. A missing Node condition is reported as Unknown.
+                  To include it in Machine readiness, use the prefixed type in readinessGates.
+                items:
+                  maxLength: 63
+                  minLength: 1
+                  pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
+                  type: string
+                maxItems: 8
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
               bootstrap:
                 description: |-
                   bootstrap is a reference to a local struct which encapsulates

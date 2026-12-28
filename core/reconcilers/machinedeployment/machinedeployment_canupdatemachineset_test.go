@@ -744,7 +744,7 @@ func Test_canExtensionsUpdateMachineSet(t *testing.T) {
 +         Version:           "v1.31.0",
           ProviderID:        "",
           FailureDomain:     "",
-          ... // 4 identical fields
+          ... // 5 identical fields
         },
       },
       MachineNaming: {},

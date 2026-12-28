@@ -19,6 +19,7 @@ package machine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -241,6 +242,13 @@ func infrastructureReadyFallBackMessage(kind string, ready bool) string {
 }
 
 func setNodeHealthyAndReadyConditions(ctx context.Context, cluster *clusterv1.Cluster, machine *clusterv1.Machine, node *corev1.Node, nodeGetErr error, healthCheckingState clustercache.HealthCheckingState, remoteConditionsGracePeriod time.Duration) {
+	// Remove only conditions in our namespace, even if the Node is currently unreachable.
+	for _, c := range machine.GetConditions() {
+		if typ, ok := strings.CutPrefix(c.Type, clusterv1.MachineNodeConditionPrefix); ok && !slices.Contains(machine.Spec.AdditionalNodeConditions, typ) {
+			conditions.Delete(machine, c.Type)
+		}
+	}
+
 	if !ptr.Deref(cluster.Status.Initialization.InfrastructureProvisioned, false) {
 		setNodeConditions(machine, metav1.ConditionUnknown,
 			clusterv1.MachineNodeInspectionFailedReason,
@@ -351,6 +359,7 @@ func setNodeHealthyAndReadyConditions(ctx context.Context, cluster *clusterv1.Cl
 			Reason:  reason,
 			Message: message,
 		})
+		setAdditionalNodeConditions(machine, node)
 
 		return
 	}
@@ -405,6 +414,40 @@ func setNodeConditions(machine *clusterv1.Machine, status metav1.ConditionStatus
 			Reason:  reason,
 			Message: msg,
 		})
+	}
+	// A deleted Node makes NodeHealthy false, but tells us nothing about a custom signal's polarity.
+	for _, typ := range machine.Spec.AdditionalNodeConditions {
+		conditions.Set(machine, metav1.Condition{
+			Type:    clusterv1.MachineNodeConditionPrefix + typ,
+			Status:  metav1.ConditionUnknown,
+			Reason:  reason,
+			Message: msg,
+		})
+	}
+}
+
+func setAdditionalNodeConditions(machine *clusterv1.Machine, node *corev1.Node) {
+	for _, typ := range machine.Spec.AdditionalNodeConditions {
+		c := metav1.Condition{
+			Type:    clusterv1.MachineNodeConditionPrefix + typ,
+			Status:  metav1.ConditionUnknown,
+			Reason:  clusterv1.MachineNodeConditionNotReportedReason,
+			Message: fmt.Sprintf("Node has not reported the %s condition", typ),
+		}
+		for _, source := range node.Status.Conditions {
+			if string(source.Type) != typ {
+				continue
+			}
+			c.Status = metav1.ConditionStatus(source.Status)
+			c.LastTransitionTime = source.LastTransitionTime
+			c.Reason = source.Reason
+			if c.Reason == "" {
+				c.Reason = "NodeConditionReported"
+			}
+			c.Message = source.Message
+			break
+		}
+		conditions.Set(machine, c)
 	}
 }
 

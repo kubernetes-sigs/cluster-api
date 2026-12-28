@@ -1432,6 +1432,7 @@ func (r *Reconciler) computeDesiredMachine(machineSet *clusterv1.MachineSet, exi
 
 	// Set all other in-place mutable fields.
 	desiredMachine.Spec.ReadinessGates = machineSet.Spec.Template.Spec.ReadinessGates
+	desiredMachine.Spec.AdditionalNodeConditions = machineSet.Spec.Template.Spec.AdditionalNodeConditions
 	desiredMachine.Spec.Deletion.NodeDrainTimeoutSeconds = machineSet.Spec.Template.Spec.Deletion.NodeDrainTimeoutSeconds
 	desiredMachine.Spec.Deletion.NodeDeletionTimeoutSeconds = machineSet.Spec.Template.Spec.Deletion.NodeDeletionTimeoutSeconds
 	desiredMachine.Spec.Deletion.NodeVolumeDetachTimeoutSeconds = machineSet.Spec.Template.Spec.Deletion.NodeVolumeDetachTimeoutSeconds

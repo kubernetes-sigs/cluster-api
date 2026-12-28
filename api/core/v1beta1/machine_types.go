@@ -442,6 +442,19 @@ type MachineSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	ReadinessGates []MachineReadinessGate `json:"readinessGates,omitempty"`
 
+	// additionalNodeConditions lists unqualified Node condition types to report on the Machine.
+	// The controller publishes each type under node.cluster.x-k8s.io/ to avoid overwriting
+	// other Machine conditions. A missing Node condition is reported as Unknown.
+	// To include it in Machine readiness, use the prefixed type in readinessGates.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`
+	AdditionalNodeConditions []string `json:"additionalNodeConditions,omitempty"`
+
 	// nodeDrainTimeout is the total amount of time that the controller will spend on draining a node.
 	// The default value is 0, meaning that the node can be drained without any time limitations.
 	// NOTE: NodeDrainTimeout is different from `kubectl drain --timeout`

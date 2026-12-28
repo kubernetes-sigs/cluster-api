@@ -117,6 +117,7 @@ func CleanupMachineSpecForDiff(spec *clusterv1.MachineSpec) *clusterv1.MachineSp
 	// Fields that are mutated in-place without a rollout.
 	spec.MinReadySeconds = nil
 	spec.ReadinessGates = nil
+	spec.AdditionalNodeConditions = nil
 	spec.Deletion.NodeDrainTimeoutSeconds = nil
 	spec.Deletion.NodeVolumeDetachTimeoutSeconds = nil
 	spec.Deletion.NodeDeletionTimeoutSeconds = nil

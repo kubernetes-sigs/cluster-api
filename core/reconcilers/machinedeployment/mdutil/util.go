@@ -413,6 +413,7 @@ func MachineTemplateDeepCopyRolloutFields(template *clusterv1.MachineTemplateSpe
 	// Fields that are mutated in-place without a rollout.
 	spec.MinReadySeconds = nil
 	spec.ReadinessGates = nil
+	spec.AdditionalNodeConditions = nil
 	spec.Deletion.NodeDrainTimeoutSeconds = nil
 	spec.Deletion.NodeVolumeDetachTimeoutSeconds = nil
 	spec.Deletion.NodeDeletionTimeoutSeconds = nil

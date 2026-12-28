@@ -616,6 +616,161 @@ func TestSummarizeNodeV1Beta2Conditions(t *testing.T) {
 	}
 }
 
+func TestAdditionalNodeConditionsAndReadiness(t *testing.T) {
+	const problem = "FrequentKubeletRestart"
+	const publishedType = clusterv1.MachineNodeConditionPrefix + problem
+	for _, tc := range []struct {
+		name             string
+		nodeProblem      corev1.ConditionStatus
+		published        metav1.ConditionStatus
+		surface          bool
+		negativeGate     bool
+		ready, available metav1.ConditionStatus
+	}{
+		{"missing_no_gate", "", "", true, false, metav1.ConditionTrue, metav1.ConditionTrue},
+		{"missing_negative_gate", "", "", true, true, metav1.ConditionUnknown, metav1.ConditionFalse},
+		{"true_no_gate", corev1.ConditionTrue, metav1.ConditionTrue, true, false, metav1.ConditionTrue, metav1.ConditionTrue},
+		{"true_negative_gate", corev1.ConditionTrue, metav1.ConditionTrue, true, true, metav1.ConditionFalse, metav1.ConditionFalse},
+		{"false_negative_gate", corev1.ConditionFalse, metav1.ConditionFalse, true, true, metav1.ConditionTrue, metav1.ConditionTrue},
+		{"unknown_negative_gate", corev1.ConditionUnknown, metav1.ConditionUnknown, true, true, metav1.ConditionUnknown, metav1.ConditionFalse},
+		{"not_configured", corev1.ConditionTrue, "", false, false, metav1.ConditionTrue, metav1.ConditionTrue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := t.Context()
+			now := time.Now()
+			cluster := &clusterv1.Cluster{Status: clusterv1.ClusterStatus{
+				Initialization: clusterv1.ClusterInitializationStatus{InfrastructureProvisioned: new(true)},
+				Conditions: []metav1.Condition{{
+					Type: clusterv1.ClusterControlPlaneInitializedCondition, Status: metav1.ConditionTrue,
+					LastTransitionTime: metav1.NewTime(now.Add(-time.Minute)), Reason: "Initialized",
+				}},
+			}}
+			health := clustercache.HealthCheckingState{LastProbeSuccessTime: now}
+			node := &corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+				{Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady", LastTransitionTime: metav1.NewTime(now)},
+				{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse},
+				{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse},
+				{Type: corev1.NodePIDPressure, Status: corev1.ConditionFalse},
+			}}}
+			if tc.nodeProblem != "" {
+				node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
+					Type: problem, Status: tc.nodeProblem, Reason: "NodeProblemDetector",
+					Message: "Node diagnostic signal", LastTransitionTime: metav1.NewTime(now),
+				})
+			}
+			m := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "machine-test"}}
+			for _, typ := range []string{clusterv1.MachineBootstrapConfigReadyCondition, clusterv1.MachineInfrastructureReadyCondition} {
+				conditions.Set(m, metav1.Condition{Type: typ, Status: metav1.ConditionTrue, Reason: "Ready"})
+			}
+			conditions.Set(m, metav1.Condition{Type: clusterv1.MachineDeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.MachineNotDeletingReason})
+			if tc.surface {
+				m.Spec.AdditionalNodeConditions = []string{problem}
+			}
+			if tc.negativeGate {
+				m.Spec.ReadinessGates = []clusterv1.MachineReadinessGate{{ConditionType: publishedType, Polarity: clusterv1.NegativePolarityCondition}}
+			}
+			setNodeHealthyAndReadyConditions(ctx, cluster, m, node, nil, health, 5*time.Minute)
+			setReadyCondition(ctx, m)
+			setAvailableCondition(ctx, cluster, m, health, time.Minute, 5*time.Minute)
+
+			assertStatus := func(typ string, want metav1.ConditionStatus) {
+				t.Helper()
+				got := conditions.Get(m, typ)
+				g.Expect(got).NotTo(BeNil(), typ)
+				g.Expect(got.Status).To(Equal(want), typ)
+			}
+			assertStatus(clusterv1.MachineNodeReadyCondition, metav1.ConditionTrue)
+			assertStatus(clusterv1.MachineNodeHealthyCondition, metav1.ConditionTrue)
+			g.Expect(conditions.Get(m, clusterv1.MachineNodeReadyCondition).Reason).To(Equal(clusterv1.MachineNodeReadyReason))
+			g.Expect(conditions.Get(m, clusterv1.MachineNodeHealthyCondition).Reason).To(Equal(clusterv1.MachineNodeHealthyReason))
+			g.Expect(conditions.Get(m, problem)).To(BeNil())
+			if !tc.surface {
+				g.Expect(conditions.Get(m, publishedType)).To(BeNil())
+			} else if tc.published == "" {
+				assertStatus(publishedType, metav1.ConditionUnknown)
+				g.Expect(conditions.Get(m, publishedType).Reason).To(Equal(clusterv1.MachineNodeConditionNotReportedReason))
+			} else {
+				assertStatus(publishedType, tc.published)
+				got := conditions.Get(m, publishedType)
+				g.Expect(got.Reason).To(Equal("NodeProblemDetector"))
+				g.Expect(got.Message).To(Equal("Node diagnostic signal"))
+				g.Expect(got.LastTransitionTime.Time).To(BeTemporally("==", now.Truncate(time.Second)))
+			}
+			assertStatus(clusterv1.MachineReadyCondition, tc.ready)
+			assertStatus(clusterv1.MachineAvailableCondition, tc.available)
+		})
+	}
+}
+
+func TestAdditionalNodeConditionOwnership(t *testing.T) {
+	for _, typ := range []string{
+		clusterv1.MachineNodeHealthyCondition,
+		clusterv1.MachineHealthCheckSucceededCondition,
+		clusterv1.MachineBootstrapConfigReadyCondition,
+		clusterv1.MachineInfrastructureReadyCondition,
+		clusterv1.MachineDeletingCondition,
+		clusterv1.MachineUpdatingCondition,
+		clusterv1.MachineAvailableCondition,
+	} {
+		t.Run(typ, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx := t.Context()
+			now := time.Now()
+			cluster := &clusterv1.Cluster{Status: clusterv1.ClusterStatus{
+				Initialization: clusterv1.ClusterInitializationStatus{InfrastructureProvisioned: new(true)},
+				Conditions: []metav1.Condition{{
+					Type: clusterv1.ClusterControlPlaneInitializedCondition, Status: metav1.ConditionTrue,
+					LastTransitionTime: metav1.NewTime(now.Add(-time.Minute)), Reason: "Initialized",
+				}},
+			}}
+			health := clustercache.HealthCheckingState{LastProbeSuccessTime: now}
+			node := &corev1.Node{Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{
+				{Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady"},
+				{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse},
+				{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse},
+				{Type: corev1.NodePIDPressure, Status: corev1.ConditionFalse},
+			}}}
+			m := &clusterv1.Machine{}
+			for _, input := range []string{clusterv1.MachineBootstrapConfigReadyCondition, clusterv1.MachineInfrastructureReadyCondition} {
+				conditions.Set(m, metav1.Condition{Type: input, Status: metav1.ConditionTrue, Reason: "Ready"})
+			}
+			conditions.Set(m, metav1.Condition{Type: clusterv1.MachineDeletingCondition, Status: metav1.ConditionFalse, Reason: clusterv1.MachineNotDeletingReason})
+			m.Spec.AdditionalNodeConditions = []string{typ}
+			mirrored := clusterv1.MachineNodeConditionPrefix + typ
+			update := func(err error, h clustercache.HealthCheckingState) {
+				setNodeHealthyAndReadyConditions(ctx, cluster, m, node, err, h, 5*time.Minute)
+				setReadyCondition(ctx, m)
+				setAvailableCondition(ctx, cluster, m, h, time.Minute, 5*time.Minute)
+			}
+			update(nil, health)
+			g.Expect(conditions.IsTrue(m, clusterv1.MachineReadyCondition)).To(BeTrue())
+			g.Expect(conditions.IsTrue(m, clusterv1.MachineAvailableCondition)).To(BeTrue())
+			g.Expect(conditions.Get(m, clusterv1.MachineHealthCheckSucceededCondition)).To(BeNil())
+			existing := conditions.Get(m, typ)
+			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
+				Type: corev1.NodeConditionType(typ), Status: corev1.ConditionFalse, Reason: "Observed",
+			})
+			update(nil, health)
+			g.Expect(conditions.IsFalse(m, mirrored)).To(BeTrue())
+			g.Expect(conditions.Get(m, typ)).To(Equal(existing))
+			g.Expect(conditions.IsTrue(m, clusterv1.MachineReadyCondition)).To(BeTrue())
+			update(clustercache.ErrClusterNotConnected, health)
+			g.Expect(conditions.IsFalse(m, mirrored)).To(BeTrue())
+			cluster.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-10 * time.Minute))
+			update(clustercache.ErrClusterNotConnected, clustercache.HealthCheckingState{LastProbeSuccessTime: now.Add(-10 * time.Minute)})
+			g.Expect(conditions.Get(m, mirrored).Status).To(Equal(metav1.ConditionUnknown))
+			g.Expect(conditions.Get(m, mirrored).Reason).To(Equal(clusterv1.MachineNodeConnectionDownReason))
+			update(nil, health)
+			existing = conditions.Get(m, typ)
+			m.Spec.AdditionalNodeConditions = nil
+			update(clustercache.ErrClusterNotConnected, health)
+			g.Expect(conditions.Get(m, mirrored)).To(BeNil())
+			g.Expect(conditions.Get(m, typ)).To(Equal(existing))
+		})
+	}
+}
+
 func TestSetNodeHealthyAndReadyConditions(t *testing.T) {
 	now := time.Now()
 

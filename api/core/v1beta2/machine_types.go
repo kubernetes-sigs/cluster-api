@@ -278,6 +278,12 @@ const (
 	// MachineNodeReadyCondition is true if the Machine's Node is ready.
 	MachineNodeReadyCondition = "NodeReady"
 
+	// MachineNodeConditionPrefix is reserved for Node conditions mirrored by the Machine controller.
+	MachineNodeConditionPrefix = "node.cluster.x-k8s.io/"
+
+	// MachineNodeConditionNotReportedReason indicates the Node has not reported a requested condition.
+	MachineNodeConditionNotReportedReason = "NodeConditionNotReported"
+
 	// MachineNodeReadyReason surfaces when Machine's Node Ready condition is true.
 	MachineNodeReadyReason = "NodeReady"
 
@@ -505,6 +511,19 @@ type MachineSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	ReadinessGates []MachineReadinessGate `json:"readinessGates,omitempty"`
+
+	// additionalNodeConditions lists unqualified Node condition types to report on the Machine.
+	// The controller publishes each type under node.cluster.x-k8s.io/ to avoid overwriting
+	// other Machine conditions. A missing Node condition is reported as Unknown.
+	// To include it in Machine readiness, use the prefixed type in readinessGates.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`
+	AdditionalNodeConditions []string `json:"additionalNodeConditions,omitempty"`
 
 	// deletion contains configuration options for Machine deletion.
 	// +optional

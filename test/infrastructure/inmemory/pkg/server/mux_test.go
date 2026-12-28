@@ -519,6 +519,71 @@ func TestAPI_errors(t *testing.T) {
 	}
 }
 
+func TestAPI_patchTypes(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	wcmux, restConfig := setupWorkloadClusterListener(g, getCustomPorts())
+	t.Cleanup(func() { _ = wcmux.Shutdown(ctx) })
+
+	httpClient, err := rest.HTTPClientFor(restConfig)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	// Note: Only merge patches and strategic merge patches are served, on the main and on the status endpoint.
+	// The other patch types are rejected by the route, before the handler removes the fields a request cannot change.
+	tests := []struct {
+		name        string
+		path        string
+		contentType types.PatchType
+		body        string
+		wantCode    int
+	}{
+		{
+			name:        "JSON patch on the main endpoint is not supported",
+			path:        "/api/v1/nodes/foo",
+			contentType: types.JSONPatchType,
+			body:        `[{"op":"add","path":"/spec/providerID","value":"foo"}]`,
+			wantCode:    http.StatusUnsupportedMediaType,
+		},
+		{
+			name:        "JSON patch on the status endpoint is not supported",
+			path:        "/api/v1/nodes/foo/status",
+			contentType: types.JSONPatchType,
+			body:        `[{"op":"add","path":"/status/nodeInfo/machineID","value":"foo"}]`,
+			wantCode:    http.StatusUnsupportedMediaType,
+		},
+		{
+			name:        "apply patch on the main endpoint is not supported",
+			path:        "/api/v1/nodes/foo",
+			contentType: types.ApplyPatchType,
+			body:        `{"apiVersion":"v1","kind":"Node","metadata":{"name":"foo"}}`,
+			wantCode:    http.StatusUnsupportedMediaType,
+		},
+		{
+			name:        "apply patch on the status endpoint is not supported",
+			path:        "/api/v1/nodes/foo/status",
+			contentType: types.ApplyPatchType,
+			body:        `{"apiVersion":"v1","kind":"Node","metadata":{"name":"foo"}}`,
+			wantCode:    http.StatusUnsupportedMediaType,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodPatch, restConfig.Host+tt.path, strings.NewReader(tt.body))
+			g.Expect(err).ToNot(HaveOccurred())
+			req.Header.Set("Content-Type", string(tt.contentType))
+
+			resp, err := httpClient.Do(req)
+			g.Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = resp.Body.Close() }()
+			g.Expect(resp.StatusCode).To(Equal(tt.wantCode))
+		})
+	}
+}
+
 func TestAPI_statusSubresource(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

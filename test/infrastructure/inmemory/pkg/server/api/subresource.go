@@ -129,6 +129,8 @@ func restoreStoredFields(ctx context.Context, reader inmemoryclient.Reader, sche
 }
 
 // removeFieldsFromPatch drops the given top level fields from a merge patch or a strategic merge patch.
+// Note: This does not restrict the supported patch types, because the routes only consume merge patches and strategic
+// merge patches (the patch types the cache implements); other types, e.g. JSON patches, are rejected with 415 before reaching the handler.
 // Note: For the metadata only the resourceVersion is kept, so a patch can still be checked for conflicts.
 func removeFieldsFromPatch(patchData []byte, fields ...string) ([]byte, error) {
 	patch := map[string]any{}

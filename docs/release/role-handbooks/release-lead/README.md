@@ -81,6 +81,7 @@ Here's an example of how to do this for the `v1.11` release cycle. That means `v
             2. You may even have to delay using the latest version of k8s for the version of CAPI that just released until kind is updated with an image of that new version.
             So for `v1.10`, which supports k8s `v1.33`, we had to use `1.32.2` at first, as that was the latest version of `1.32` that was in the `release-1.10` branch's
             `test/infrastructure/kind/mapper.go` file. We usually add a comment in the test case to remind us to update `release-1.10`'s kind and use `1.33.X` later.
+            3. Make sure that every test upgrading from >= v1.15 is using the `in-memory-topology-templaterefs` flavor
        2. :warning: Please ping maintainers after these changes are made for a first round of feedback before continuing with the steps below.
    2. Update providers in `docker.yaml`:
        1. Add a new `v1.10` entry.
@@ -91,7 +92,7 @@ Here's an example of how to do this for the `v1.11` release cycle. That means `v
       2. Add the new release, `v1.11`, to the root level `metadata.yaml`.
       3. Remove old `metadata.yaml`'s that are not used anymore in clusterctl upgrade tests, the `test/e2e/data/shared/v1.7` folder in this example.
    4. Adjust cluster templates in `test/e2e/data/infrastructure-docker`:
-      1. Create a new `v1.10` folder. It should be created based on the `main` folder and only contain the files we use in the clusterctl upgrade tests (as of today `cluster-template-in-memory-topology.yaml` and `clusterclass-in-memory.yaml`).
+      1. Create a new `v1.10` folder. It should be created based on the `main` folder and only contain the files we use in the clusterctl upgrade tests (as of today `cluster-template-in-memory-topology-templaterefs.yaml` (drop `spec.topology.variables`) and `clusterclass-in-memory-templaterefs.yaml` (drop `spec.patches` & `spec.upgrade`)).
       2. Remove old folders that are not used anymore in clusterctl upgrade tests, `test/e2e/data/infrastructure-docker/v1.7` in this example.
 2. Update `create-local-repository.py` and `tools/internal/tilt-prepare/main.go`: `v1.10.99` => `v1.11.99`.
 3. Make sure all tests are green (also run `pull-cluster-api-e2e-main` and `pull-cluster-api-e2e-upgrade-.*`).

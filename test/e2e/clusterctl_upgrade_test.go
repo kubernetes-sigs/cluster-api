@@ -42,9 +42,9 @@ var (
 )
 
 // Note: This test should be changed during "prepare main branch", it should test n-3 => current.
-var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.12=>current) [ClusterClass]", Label("ClusterClass"), func() {
+var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.13=>current) [ClusterClass]", Label("ClusterClass"), func() {
 	// Get n-3 latest stable release
-	version := "1.12"
+	version := "1.13"
 	stableRelease, err := GetStableReleaseOfMinor(ctx, version)
 	Expect(err).ToNot(HaveOccurred(), "Failed to get stable version for minor release : %s", version)
 	ClusterctlUpgradeSpec(ctx, func() ClusterctlUpgradeSpecInput {
@@ -64,8 +64,8 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.12=>cu
 			InitWithProvidersContract:       "v1beta1",
 			// Note: Both InitWithKubernetesVersion and WorkloadKubernetesVersion should be the highest mgmt cluster version supported by the source Cluster API version.
 			// When picking this version, please check also the list of versions known by the source Cluster API version (rif. test/infrastructure/kind/mapper.go).
-			InitWithKubernetesVersion:            "v1.35.0",
-			WorkloadKubernetesVersion:            "v1.35.0",
+			InitWithKubernetesVersion:            "v1.36.1",
+			WorkloadKubernetesVersion:            "v1.36.1",
 			MgmtFlavor:                           "topology",
 			WorkloadFlavor:                       "in-memory-topology",
 			UseKindForManagementCluster:          true,
@@ -75,9 +75,9 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.12=>cu
 })
 
 // Note: This test should be changed during "prepare main branch", it should test n-2 => current.
-var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.13=>current) [ClusterClass]", Label("ClusterClass"), func() {
+var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.14=>current) [ClusterClass]", Label("ClusterClass"), func() {
 	// Get n-2 latest stable release
-	version := "1.13"
+	version := "1.14"
 	stableRelease, err := GetStableReleaseOfMinor(ctx, version)
 	Expect(err).ToNot(HaveOccurred(), "Failed to get stable version for minor release : %s", version)
 	ClusterctlUpgradeSpec(ctx, func() ClusterctlUpgradeSpecInput {
@@ -106,8 +106,8 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.13=>cu
 			},
 			// Note: Both InitWithKubernetesVersion and WorkloadKubernetesVersion should be the highest mgmt cluster version supported by the source Cluster API version.
 			// When picking this version, please check also the list of versions known by the source Cluster API version (rif. test/infrastructure/kind/mapper.go).
-			InitWithKubernetesVersion:            "v1.36.1",
-			WorkloadKubernetesVersion:            "v1.36.1",
+			InitWithKubernetesVersion:            "v1.37.0",
+			WorkloadKubernetesVersion:            "v1.37.0",
 			MgmtFlavor:                           "topology",
 			WorkloadFlavor:                       "in-memory-topology",
 			UseKindForManagementCluster:          true,
@@ -117,9 +117,9 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.13=>cu
 })
 
 // Note: This test should be changed during "prepare main branch", it should test n-1 => current.
-var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.14=>current) [ClusterClass]", Label("ClusterClass"), func() {
+var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.15=>current) [ClusterClass]", Label("ClusterClass"), func() {
 	// Get n-1 latest stable release
-	version := "1.14"
+	version := "1.15"
 	stableRelease, err := GetStableReleaseOfMinor(ctx, version)
 	Expect(err).ToNot(HaveOccurred(), "Failed to get stable version for minor release : %s", version)
 	ClusterctlUpgradeSpec(ctx, func() ClusterctlUpgradeSpecInput {
@@ -142,10 +142,10 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.14=>cu
 			},
 			// Note: Both InitWithKubernetesVersion and WorkloadKubernetesVersion should be the highest mgmt cluster version supported by the source Cluster API version.
 			// When picking this version, please check also the list of versions known by the source Cluster API version (rif. test/infrastructure/kind/mapper.go).
-			InitWithKubernetesVersion:            "v1.37.0",
-			WorkloadKubernetesVersion:            "v1.37.0",
+			InitWithKubernetesVersion:            "v1.37.0", // TODO: bump to v1.38.0 once the kind v1.38 image is available
+			WorkloadKubernetesVersion:            "v1.37.0", // TODO: bump to v1.38.0 once the kind v1.38 image is available
 			MgmtFlavor:                           "topology",
-			WorkloadFlavor:                       "in-memory-topology",
+			WorkloadFlavor:                       "in-memory-topology-templaterefs",
 			UseKindForManagementCluster:          false, // Using false for one test case to ensure this code path of the test keeps working.
 			PreCleanupManagementClusterProviders: dumpAdditionalResources,
 		}
@@ -153,9 +153,9 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.14=>cu
 })
 
 // Note: This test should be changed during "prepare main branch", it should test n-1 => current.
-var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.14=>current) on K8S latest ci mgmt cluster [ClusterClass]", Label("ClusterClass"), func() {
+var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.15=>current) on K8S latest ci mgmt cluster [ClusterClass]", Label("ClusterClass"), func() {
 	// Get n-1 latest stable release
-	version := "1.14"
+	version := "1.15"
 	stableRelease, err := GetStableReleaseOfMinor(ctx, version)
 	Expect(err).ToNot(HaveOccurred(), "Failed to get stable version for minor release : %s", version)
 	ClusterctlUpgradeSpec(ctx, func() ClusterctlUpgradeSpecInput {
@@ -182,9 +182,9 @@ var _ = Describe("When testing clusterctl upgrades using ClusterClass (v1.14=>cu
 			// Note: WorkloadKubernetesVersion should be the highest mgmt cluster version supported by the source Cluster API version.
 			// When picking this version, please check also the list of versions known by the source Cluster API version (rif. test/infrastructure/kind/mapper.go).
 			InitWithKubernetesVersion:            initKubernetesVersion,
-			WorkloadKubernetesVersion:            "v1.37.0",
+			WorkloadKubernetesVersion:            "v1.37.0", // TODO: bump to v1.38.0 once the kind v1.38 image is available
 			MgmtFlavor:                           "topology",
-			WorkloadFlavor:                       "in-memory-topology",
+			WorkloadFlavor:                       "in-memory-topology-templaterefs",
 			UseKindForManagementCluster:          true,
 			PreCleanupManagementClusterProviders: dumpAdditionalResources,
 		}

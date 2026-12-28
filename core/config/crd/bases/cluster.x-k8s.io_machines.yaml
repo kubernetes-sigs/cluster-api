@@ -82,6 +82,10 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: additionalNodeConditions must not contain reserved Machine
+                    condition types
+                  rule: self.all(x, !(x in ['Ready','Available','UpToDate','Updating','BootstrapConfigReady','InfrastructureReady','NodeReady','NodeHealthy','HealthCheckSucceeded','OwnerRemediated','ExternallyRemediated','Deleting','Paused']))
               bootstrap:
                 description: |-
                   bootstrap is a reference to a local struct which encapsulates
@@ -861,6 +865,10 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+                x-kubernetes-validations:
+                - message: additionalNodeConditions must not contain reserved Machine
+                    condition types
+                  rule: self.all(x, !(x in ['Ready','Available','UpToDate','Updating','BootstrapConfigReady','InfrastructureReady','NodeReady','NodeHealthy','HealthCheckSucceeded','OwnerRemediated','ExternallyRemediated','Deleting','Paused']))
               bootstrap:
                 description: |-
                   bootstrap is a reference to a local struct which encapsulates

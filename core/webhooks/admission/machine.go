@@ -124,6 +124,7 @@ func (webhook *Machine) validate(oldM, newM *clusterv1.Machine) error {
 		}
 	}
 
+	allErrs = append(allErrs, validateAdditionalNodeConditions(newM.Spec.AdditionalNodeConditions, specPath.Child("additionalNodeConditions"))...)
 	allErrs = append(allErrs, taints.ValidateMachineTaints(newM.Spec.Taints, specPath.Child("taints"))...)
 	allErrs = append(allErrs, validateMachineTaintsForWorkers(newM.Spec.Taints, newM, specPath.Child("taints"))...)
 
@@ -131,6 +132,41 @@ func (webhook *Machine) validate(oldM, newM *clusterv1.Machine) error {
 		return nil
 	}
 	return apierrors.NewInvalid(clusterv1.GroupVersion.WithKind("Machine").GroupKind(), newM.Name, allErrs)
+}
+
+func validateAdditionalNodeConditions(conditions []string, fldPath *field.Path) field.ErrorList {
+	reserved := map[string]struct{}{
+		clusterv1.MachineReadyCondition:                {},
+		clusterv1.MachineAvailableCondition:            {},
+		clusterv1.MachineUpToDateCondition:             {},
+		clusterv1.MachineUpdatingCondition:             {},
+		clusterv1.MachineBootstrapConfigReadyCondition: {},
+		clusterv1.MachineInfrastructureReadyCondition:  {},
+		clusterv1.MachineNodeReadyCondition:            {},
+		clusterv1.MachineNodeHealthyCondition:          {},
+		clusterv1.MachineHealthCheckSucceededCondition: {},
+		clusterv1.MachineOwnerRemediatedCondition:      {},
+		clusterv1.MachineExternallyRemediatedCondition: {},
+		clusterv1.MachineDeletingCondition:             {},
+		clusterv1.PausedCondition:                      {},
+	}
+	seen := make(map[string]struct{}, len(conditions))
+	var allErrs field.ErrorList
+	for i, condition := range conditions {
+		idxPath := fldPath.Index(i)
+		if condition == "" {
+			allErrs = append(allErrs, field.Invalid(idxPath, condition, "condition type must not be empty"))
+			continue
+		}
+		if _, ok := seen[condition]; ok {
+			allErrs = append(allErrs, field.Duplicate(idxPath, condition))
+		}
+		seen[condition] = struct{}{}
+		if _, ok := reserved[condition]; ok {
+			allErrs = append(allErrs, field.Invalid(idxPath, condition, "condition type is reserved for Machine conditions"))
+		}
+	}
+	return allErrs
 }
 
 func validateMachineTaintsForWorkers(taints []clusterv1.MachineTaint, machine *clusterv1.Machine, taintsPath *field.Path) field.ErrorList {

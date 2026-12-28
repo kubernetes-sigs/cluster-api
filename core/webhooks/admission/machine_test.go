@@ -224,3 +224,59 @@ func TestMachineVersionValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestMachineAdditionalNodeConditionsValidation(t *testing.T) {
+	reserved := []string{
+		clusterv1.MachineReadyCondition,
+		clusterv1.MachineAvailableCondition,
+		clusterv1.MachineUpToDateCondition,
+		clusterv1.MachineUpdatingCondition,
+		clusterv1.MachineBootstrapConfigReadyCondition,
+		clusterv1.MachineInfrastructureReadyCondition,
+		clusterv1.MachineNodeReadyCondition,
+		clusterv1.MachineNodeHealthyCondition,
+		clusterv1.MachineHealthCheckSucceededCondition,
+		clusterv1.MachineOwnerRemediatedCondition,
+		clusterv1.MachineExternallyRemediatedCondition,
+		clusterv1.MachineDeletingCondition,
+		clusterv1.PausedCondition,
+	}
+	tests := []struct {
+		name       string
+		conditions []string
+		expectErr  bool
+	}{
+		{name: "allows FrequentKubeletRestart", conditions: []string{"FrequentKubeletRestart"}},
+		{name: "rejects empty", conditions: []string{""}, expectErr: true},
+		{name: "rejects duplicate", conditions: []string{"FrequentKubeletRestart", "FrequentKubeletRestart"}, expectErr: true},
+	}
+	for _, condition := range reserved {
+		tests = append(tests, struct {
+			name       string
+			conditions []string
+			expectErr  bool
+		}{name: "rejects reserved " + condition, conditions: []string{condition}, expectErr: true})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			m := &clusterv1.Machine{Spec: clusterv1.MachineSpec{
+				Bootstrap:                clusterv1.Bootstrap{DataSecretName: new("test")},
+				AdditionalNodeConditions: tt.conditions,
+			}}
+			webhook := &Machine{}
+			_, err := webhook.ValidateCreate(ctx, m)
+			if tt.expectErr {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).ToNot(HaveOccurred())
+			}
+			_, err = webhook.ValidateUpdate(ctx, m, m)
+			if tt.expectErr {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).ToNot(HaveOccurred())
+			}
+		})
+	}
+}

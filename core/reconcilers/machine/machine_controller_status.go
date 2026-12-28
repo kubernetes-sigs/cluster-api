@@ -244,7 +244,7 @@ func infrastructureReadyFallBackMessage(kind string, ready bool) string {
 func setNodeHealthyAndReadyConditions(ctx context.Context, cluster *clusterv1.Cluster, machine *clusterv1.Machine, node *corev1.Node, nodeGetErr error, healthCheckingState clustercache.HealthCheckingState, remoteConditionsGracePeriod time.Duration) {
 	// Remove only conditions in our namespace, even if the Node is currently unreachable.
 	for _, c := range machine.GetConditions() {
-		if typ, ok := strings.CutPrefix(c.Type, clusterv1.MachineNodeConditionPrefix); ok && !slices.Contains(machine.Spec.AdditionalNodeConditions, typ) {
+		if typ, ok := strings.CutPrefix(c.Type, clusterv1.MachineNodeConditionPrefix); ok && (!slices.Contains(machine.Spec.AdditionalNodeConditions, typ) || isReservedMachineConditionType(typ)) {
 			conditions.Delete(machine, c.Type)
 		}
 	}
@@ -416,7 +416,7 @@ func setNodeConditions(machine *clusterv1.Machine, status metav1.ConditionStatus
 		})
 	}
 	// A deleted Node makes NodeHealthy false, but tells us nothing about a custom signal's polarity.
-	for _, typ := range machine.Spec.AdditionalNodeConditions {
+	for _, typ := range additionalNodeConditionTypes(machine) {
 		conditions.Set(machine, metav1.Condition{
 			Type:    clusterv1.MachineNodeConditionPrefix + typ,
 			Status:  metav1.ConditionUnknown,
@@ -426,8 +426,40 @@ func setNodeConditions(machine *clusterv1.Machine, status metav1.ConditionStatus
 	}
 }
 
-func setAdditionalNodeConditions(machine *clusterv1.Machine, node *corev1.Node) {
+func isReservedMachineConditionType(typ string) bool {
+	switch typ {
+	case clusterv1.MachineReadyCondition,
+		clusterv1.MachineAvailableCondition,
+		clusterv1.MachineUpToDateCondition,
+		clusterv1.MachineUpdatingCondition,
+		clusterv1.MachineBootstrapConfigReadyCondition,
+		clusterv1.MachineInfrastructureReadyCondition,
+		clusterv1.MachineNodeReadyCondition,
+		clusterv1.MachineNodeHealthyCondition,
+		clusterv1.MachineHealthCheckSucceededCondition,
+		clusterv1.MachineOwnerRemediatedCondition,
+		clusterv1.MachineExternallyRemediatedCondition,
+		clusterv1.MachineDeletingCondition,
+		clusterv1.PausedCondition:
+		return true
+	default:
+		return false
+	}
+}
+
+func additionalNodeConditionTypes(machine *clusterv1.Machine) []string {
+	types := make([]string, 0, len(machine.Spec.AdditionalNodeConditions))
 	for _, typ := range machine.Spec.AdditionalNodeConditions {
+		if typ == "" || isReservedMachineConditionType(typ) || slices.Contains(types, typ) {
+			continue
+		}
+		types = append(types, typ)
+	}
+	return types
+}
+
+func setAdditionalNodeConditions(machine *clusterv1.Machine, node *corev1.Node) {
+	for _, typ := range additionalNodeConditionTypes(machine) {
 		c := metav1.Condition{
 			Type:    clusterv1.MachineNodeConditionPrefix + typ,
 			Status:  metav1.ConditionUnknown,

@@ -705,13 +705,19 @@ func TestAdditionalNodeConditionsAndReadiness(t *testing.T) {
 
 func TestAdditionalNodeConditionOwnership(t *testing.T) {
 	for _, typ := range []string{
-		clusterv1.MachineNodeHealthyCondition,
-		clusterv1.MachineHealthCheckSucceededCondition,
+		clusterv1.MachineReadyCondition,
+		clusterv1.MachineAvailableCondition,
+		clusterv1.MachineUpToDateCondition,
+		clusterv1.MachineUpdatingCondition,
 		clusterv1.MachineBootstrapConfigReadyCondition,
 		clusterv1.MachineInfrastructureReadyCondition,
+		clusterv1.MachineNodeReadyCondition,
+		clusterv1.MachineNodeHealthyCondition,
+		clusterv1.MachineHealthCheckSucceededCondition,
+		clusterv1.MachineOwnerRemediatedCondition,
+		clusterv1.MachineExternallyRemediatedCondition,
 		clusterv1.MachineDeletingCondition,
-		clusterv1.MachineUpdatingCondition,
-		clusterv1.MachineAvailableCondition,
+		clusterv1.PausedCondition,
 	} {
 		t.Run(typ, func(t *testing.T) {
 			g := NewWithT(t)
@@ -748,19 +754,21 @@ func TestAdditionalNodeConditionOwnership(t *testing.T) {
 			g.Expect(conditions.IsTrue(m, clusterv1.MachineAvailableCondition)).To(BeTrue())
 			g.Expect(conditions.Get(m, clusterv1.MachineHealthCheckSucceededCondition)).To(BeNil())
 			existing := conditions.Get(m, typ)
-			node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
-				Type: corev1.NodeConditionType(typ), Status: corev1.ConditionFalse, Reason: "Observed",
-			})
+			if typ != clusterv1.MachineReadyCondition {
+				node.Status.Conditions = append(node.Status.Conditions, corev1.NodeCondition{
+					Type: corev1.NodeConditionType(typ), Status: corev1.ConditionFalse, Reason: "Observed",
+				})
+			}
 			update(nil, health)
-			g.Expect(conditions.IsFalse(m, mirrored)).To(BeTrue())
+			g.Expect(conditions.Get(m, mirrored)).To(BeNil())
 			g.Expect(conditions.Get(m, typ)).To(Equal(existing))
 			g.Expect(conditions.IsTrue(m, clusterv1.MachineReadyCondition)).To(BeTrue())
+			g.Expect(conditions.IsTrue(m, clusterv1.MachineAvailableCondition)).To(BeTrue())
 			update(clustercache.ErrClusterNotConnected, health)
-			g.Expect(conditions.IsFalse(m, mirrored)).To(BeTrue())
+			g.Expect(conditions.Get(m, mirrored)).To(BeNil())
 			cluster.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-10 * time.Minute))
 			update(clustercache.ErrClusterNotConnected, clustercache.HealthCheckingState{LastProbeSuccessTime: now.Add(-10 * time.Minute)})
-			g.Expect(conditions.Get(m, mirrored).Status).To(Equal(metav1.ConditionUnknown))
-			g.Expect(conditions.Get(m, mirrored).Reason).To(Equal(clusterv1.MachineNodeConnectionDownReason))
+			g.Expect(conditions.Get(m, mirrored)).To(BeNil())
 			update(nil, health)
 			existing = conditions.Get(m, typ)
 			m.Spec.AdditionalNodeConditions = nil

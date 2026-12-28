@@ -239,6 +239,7 @@ func (webhook *MachineDeployment) validate(oldMD, newMD *clusterv1.MachineDeploy
 
 	allErrs = append(allErrs, validateMDMachineNaming(newMD.Spec.MachineNaming, specPath.Child("machineNaming"))...)
 
+	allErrs = append(allErrs, validateAdditionalNodeConditions(newMD.Spec.Template.Spec.AdditionalNodeConditions, specPath.Child("template", "spec", "additionalNodeConditions"))...)
 	allErrs = append(allErrs, taints.ValidateMachineTaints(newMD.Spec.Template.Spec.Taints, specPath.Child("template", "spec", "taints"))...)
 	allErrs = append(allErrs, validateMachineTaintsForWorkers(newMD.Spec.Template.Spec.Taints, nil, specPath.Child("template", "spec", "taints"))...)
 

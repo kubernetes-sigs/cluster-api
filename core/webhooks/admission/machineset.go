@@ -220,6 +220,7 @@ func (webhook *MachineSet) validate(oldMS, newMS *clusterv1.MachineSet) error {
 		}
 	}
 
+	allErrs = append(allErrs, validateAdditionalNodeConditions(newMS.Spec.Template.Spec.AdditionalNodeConditions, specPath.Child("template", "spec", "additionalNodeConditions"))...)
 	allErrs = append(allErrs, taints.ValidateMachineTaints(newMS.Spec.Template.Spec.Taints, specPath.Child("template", "spec", "taints"))...)
 	allErrs = append(allErrs, validateMachineTaintsForWorkers(newMS.Spec.Template.Spec.Taints, nil, specPath.Child("template", "spec", "taints"))...)
 

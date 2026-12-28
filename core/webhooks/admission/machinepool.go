@@ -169,6 +169,7 @@ func (webhook *MachinePool) validate(oldObj, newObj *clusterv1.MachinePool) erro
 		}
 	}
 
+	allErrs = append(allErrs, validateAdditionalNodeConditions(newObj.Spec.Template.Spec.AdditionalNodeConditions, specPath.Child("template", "spec", "additionalNodeConditions"))...)
 	allErrs = append(allErrs, validateMachinePoolTaints(newObj.Spec.Template.Spec.Taints, specPath.Child("template", "spec", "taints"))...)
 
 	// Validate the metadata of the MachinePool template.

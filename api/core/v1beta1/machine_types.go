@@ -453,6 +453,7 @@ type MachineSpec struct {
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`
+	// +kubebuilder:validation:XValidation:rule="self.all(x, !(x in ['Ready','Available','UpToDate','Updating','BootstrapConfigReady','InfrastructureReady','NodeReady','NodeHealthy','HealthCheckSucceeded','OwnerRemediated','ExternallyRemediated','Deleting','Paused']))",message="additionalNodeConditions must not contain reserved Machine condition types"
 	AdditionalNodeConditions []string `json:"additionalNodeConditions,omitempty"`
 
 	// nodeDrainTimeout is the total amount of time that the controller will spend on draining a node.

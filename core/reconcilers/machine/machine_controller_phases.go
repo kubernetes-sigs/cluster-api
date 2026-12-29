@@ -343,7 +343,7 @@ func (r *Reconciler) reconcileInfrastructure(ctx context.Context, s *scope) (ctr
 
 	// When we hit this point providerID is set, and either:
 	// - the infra machine is reporting provisioned for the first time
-	// - the infra machine already reported provisioned (and thus m.Status.InfrastructureReady is already true and it should not flip back)
+	// - the infra machine already reported provisioned (and thus m.Status.Initialization.InfrastructureProvisioned is already true and it should not flip back)
 	m.Spec.ProviderID = providerID
 	if !ptr.Deref(m.Status.Initialization.InfrastructureProvisioned, false) {
 		r.logRateLimiter.Forget(waitingForInfrastructureProvisionedKey(m))

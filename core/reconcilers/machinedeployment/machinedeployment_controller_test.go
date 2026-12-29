@@ -82,7 +82,7 @@ func TestMachineDeploymentReconciler(t *testing.T) {
 		t.Log("Creating the Cluster Kubeconfig Secret")
 		g.Expect(env.CreateKubeconfigSecret(ctx, cluster)).To(Succeed())
 
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		cluster.Status.Deprecated = &clusterv1.ClusterDeprecatedStatus{

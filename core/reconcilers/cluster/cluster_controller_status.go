@@ -448,7 +448,7 @@ func setInfrastructureReadyCondition(_ context.Context, cluster *clusterv1.Clust
 
 	// If the cluster is not deleting, and infra cluster object does not exist yet,
 	// surface this fact. This could happen when:
-	// - when applying the yaml file with the cluster and all the objects referenced by it (provisioning yet to start/started, but status.InfrastructureReady not yet set).
+	// - when applying the yaml file with the cluster and all the objects referenced by it (provisioning yet to start/started, but status.initialization.infrastructureProvisioned not yet set).
 	conditions.Set(cluster, metav1.Condition{
 		Type:    clusterv1.ClusterInfrastructureReadyCondition,
 		Status:  metav1.ConditionFalse,
@@ -1227,7 +1227,6 @@ func setAvailableCondition(ctx context.Context, cluster *clusterv1.Cluster, clus
 	}
 
 	availableCondition, err := conditions.NewSummaryCondition(cluster, clusterv1.ClusterAvailableCondition, summaryOpts...)
-
 	if err != nil {
 		// Note, this could only happen if we hit edge cases in computing the summary, which should not happen due to the fact
 		// that we are passing a non empty list of ForConditionTypes.

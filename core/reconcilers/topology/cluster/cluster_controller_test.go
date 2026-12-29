@@ -1079,7 +1079,7 @@ func setupTestEnvForIntegrationTests(ns *corev1.Namespace) (func() error, error)
 			return cleanup, err
 		}
 	}
-	// Set InfrastructureReady to true so ClusterCache creates the clusterAccessors.
+	// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessors.
 	patch := client.MergeFrom(cluster1.DeepCopy())
 	cluster1.Status.Initialization.InfrastructureProvisioned = new(true)
 	if err := env.Status().Patch(ctx, cluster1, patch); err != nil {

@@ -138,8 +138,8 @@ func TestReconcileUpdateObservedGeneration(t *testing.T) {
 	g.Expect(errGettingObject).ToNot(HaveOccurred())
 	generation := kcp.Generation
 
-	// Set cluster.status.InfrastructureReady so we actually enter in the reconcile loop
-	patch := client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf("{\"status\":{\"infrastructureReady\":%t}}", true)))
+	// Set cluster.status.initialization.infrastructureProvisioned so we actually enter in the reconcile loop
+	patch := client.RawPatch(types.MergePatchType, []byte(fmt.Sprintf("{\"status\":{\"initialization\":{\"infrastructureProvisioned\":%t}}}", true)))
 	g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
 
 	// call reconcile the first time, so we can check if observedGeneration is set when adding a finalizer

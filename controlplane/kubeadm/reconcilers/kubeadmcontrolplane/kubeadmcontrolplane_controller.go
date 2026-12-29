@@ -89,12 +89,10 @@ const (
 	connectionDownReason              = "ConnectionDown"
 )
 
-var (
-	machineGR = schema.GroupResource{
-		Group:    clusterv1.GroupVersion.Group,
-		Resource: "machines",
-	}
-)
+var machineGR = schema.GroupResource{
+	Group:    clusterv1.GroupVersion.Group,
+	Resource: "machines",
+}
 
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
@@ -440,14 +438,14 @@ func (r *Reconciler) reconcile(ctx context.Context, controlPlane *pkg.ControlPla
 			Type:    controlplanev1.KubeadmControlPlaneEtcdClusterHealthyCondition,
 			Status:  metav1.ConditionUnknown,
 			Reason:  controlplanev1.KubeadmControlPlaneEtcdClusterInspectionFailedReason,
-			Message: "Waiting for Cluster status.infrastructureReady to be true",
+			Message: "Waiting for Cluster status.initialization.infrastructureProvisioned to be true",
 		})
 
 		conditions.Set(controlPlane.KCP, metav1.Condition{
 			Type:    controlplanev1.KubeadmControlPlaneControlPlaneComponentsHealthyCondition,
 			Status:  metav1.ConditionUnknown,
 			Reason:  controlplanev1.KubeadmControlPlaneControlPlaneComponentsInspectionFailedReason,
-			Message: "Waiting for Cluster status.infrastructureReady to be true",
+			Message: "Waiting for Cluster status.initialization.infrastructureProvisioned to be true",
 		})
 
 		log.Info("Cluster infrastructure is not ready yet")

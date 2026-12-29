@@ -111,7 +111,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opt
 		Watches(
 			&clusterv1.Cluster{},
 			handler.EnqueueRequestsFromMapFunc(clusterToMachinePools),
-			// TODO: should this wait for Cluster.Status.InfrastructureReady similar to Infra Machine resources?
+			// TODO: should this wait for Cluster.Status.Initialization.InfrastructureProvisioned similar to Infra Machine resources?
 			predicates.ClusterPausedTransitions(mgr.GetScheme(), *r.predicateLog),
 			predicates.ResourceHasFilterLabel(mgr.GetScheme(), *r.predicateLog, r.WatchFilterValue),
 		).

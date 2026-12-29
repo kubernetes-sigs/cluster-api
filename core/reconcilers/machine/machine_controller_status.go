@@ -50,7 +50,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, s *scope) ctrl.Result {
 	setBootstrapReadyCondition(ctx, s.machine, s.bootstrapConfig, s.bootstrapConfigIsNotFound)
 
 	// Update status from the InfraMachine external resource.
-	// Note: some of the status fields derived from the InfraMachine are managed in reconcileInfrastructure, e.g. status.InfrastructureReady, etc.
+	// Note: some of the status fields derived from the InfraMachine are managed in reconcileInfrastructure, e.g. status.initialization.infrastructureProvisioned, etc.
 	// here we are taking care only of the delta (condition).
 	setInfrastructureReadyCondition(ctx, s.machine, s.infraMachine, s.infraMachineIsNotFound)
 
@@ -224,7 +224,7 @@ func setInfrastructureReadyCondition(_ context.Context, machine *clusterv1.Machi
 
 	// If the machine is not deleting, and infra machine object does not exist yet,
 	// surface this fact. This could happen when:
-	// - when applying the yaml file with the machine and all the objects referenced by it (provisioning yet to start/started, but status.InfrastructureReady not yet set).
+	// - when applying the yaml file with the machine and all the objects referenced by it (provisioning yet to start/started, but status.initialization.infrastructureProvisioned not yet set).
 	conditions.Set(machine, metav1.Condition{
 		Type:    clusterv1.MachineInfrastructureReadyCondition,
 		Status:  metav1.ConditionFalse,
@@ -890,7 +890,6 @@ func setReadyCondition(ctx context.Context, machine *clusterv1.Machine) {
 	}
 
 	readyCondition, err := conditions.NewSummaryCondition(machine, clusterv1.MachineReadyCondition, summaryOpts...)
-
 	if err != nil {
 		// Note, this could only happen if we hit edge cases in computing the summary, which should not happen due to the fact
 		// that we are passing a non empty list of ForConditionTypes.

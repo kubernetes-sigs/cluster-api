@@ -627,7 +627,7 @@ is implemented in InfraMachine controllers:
        `spec.infrastructureRef` field
 1. If the `Cluster` to which this resource belongs cannot be found, exit the reconciliation
 1. Add the provider-specific finalizer, if needed
-1. If the associated `Cluster`'s `status.infrastructureReady` is `false`, exit the reconciliation
+1. If the associated `Cluster`'s `status.initialization.infrastructureProvisioned` is `false`, exit the reconciliation
     1. **Note**: This check should not be blocking any further delete reconciliation flows.
     1. **Note**: This check should only be performed after appropriate owner references (if any) are updated.
 1. If the associated `Machine`'s `spec.bootstrap.dataSecretName` is `nil`, exit the reconciliation

@@ -129,7 +129,7 @@ metadata:
 		g.Expect(env.CreateAndWait(ctx, testCluster)).To(Succeed())
 		t.Log("Creating the remote Cluster kubeconfig")
 		g.Expect(env.CreateKubeconfigSecret(ctx, testCluster)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(testCluster.DeepCopy())
 		testCluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, testCluster, patch)).To(Succeed())

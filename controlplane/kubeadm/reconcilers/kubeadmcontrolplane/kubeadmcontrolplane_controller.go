@@ -281,21 +281,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.
 	defer func() {
 		// Always attempt to update status.
 		if err := r.updateStatus(ctx, controlPlane); err != nil {
-			var connFailure *pkg.RemoteClusterConnectionError
-			if pkgerrors.As(err, &connFailure) {
-				log.Info(fmt.Sprintf("Could not connect to workload cluster to fetch status: %s", err.Error()))
-			} else {
-				reterr = kerrors.NewAggregate([]error{reterr, pkgerrors.WithMessage(err, "failed to update KubeadmControlPlane status")})
-			}
+			reterr = kerrors.NewAggregate([]error{reterr, pkgerrors.WithMessage(err, "failed to update KubeadmControlPlane status")})
 		}
 
 		if err := r.updateV1Beta1Status(ctx, controlPlane); err != nil {
-			var connFailure *pkg.RemoteClusterConnectionError
-			if pkgerrors.As(err, &connFailure) {
-				log.Info(fmt.Sprintf("Could not connect to workload cluster to fetch deprecated v1beta1 status: %s", err.Error()))
-			} else {
-				reterr = kerrors.NewAggregate([]error{reterr, pkgerrors.WithMessage(err, "failed to update KubeadmControlPlane deprecated v1beta1 status")})
-			}
+			reterr = kerrors.NewAggregate([]error{reterr, pkgerrors.WithMessage(err, "failed to update KubeadmControlPlane deprecated v1beta1 status")})
 		}
 
 		// Always attempt to Patch the KubeadmControlPlane object and status after each reconciliation.
@@ -655,8 +645,11 @@ func (r *Reconciler) reconcile(ctx context.Context, controlPlane *pkg.ControlPla
 	}
 
 	// Get the workload cluster client.
-	workloadCluster, err := controlPlane.GetWorkloadCluster(ctx)
-	if err != nil {
+	// Note: There could be no connection yet, e.g. while a control plane with a single replica is being provisioned: the
+	// only Machine exists, so this point is reached before the API server is reachable. The following operations require
+	// the connection, and they run when the controller gets the event for the connection being created.
+	workloadCluster, connected, err := r.getWorkloadClusterIfConnected(ctx, controlPlane)
+	if err != nil || !connected {
 		return ctrl.Result{}, err
 	}
 
@@ -704,6 +697,12 @@ func rolloutNamesAndMessages(machinesNeedingRollout collections.Machines, machin
 // Note: Forget drops all the values of the key, so it can be called with an empty reason and without deleting Machines.
 func waitingForConnectionKey(kcp *controlplanev1.KubeadmControlPlane, reason string, deletingMachineNames []string) logutil.Key {
 	return logutil.NewKey("WaitingForConnection", logutil.WithObjects(kcp), logutil.WithValues(append([]string{reason}, deletingMachineNames...)...))
+}
+
+func waitingForWorkloadClusterKey(kcp *controlplanev1.KubeadmControlPlane) logutil.Key {
+	// Note: This must not use the scope of waitingForConnectionKey, which is forgotten on every reconcile that does not
+	// wait for the connection, e.g. while the control plane is not initialized yet.
+	return logutil.NewKey("WaitingForWorkloadCluster", logutil.WithObjects(kcp))
 }
 
 func waitingForInPlaceUpdateKey(kcp *controlplanev1.KubeadmControlPlane, m *clusterv1.Machine) logutil.Key {

@@ -73,6 +73,10 @@ const (
 
 	// logRateLimitInterval is the interval at which log lines repeated on every reconcile while waiting for something are logged.
 	logRateLimitInterval = time.Minute
+
+	// healthProbesFailingRequeueAfter is the requeue interval while waiting because health probes of the connection to the
+	// workload cluster are failing; it matches the default interval of the health probes.
+	healthProbesFailingRequeueAfter = 10 * time.Second
 )
 
 // InitLocker is a lock that is used around kubeadm init.
@@ -371,9 +375,9 @@ func (r *Reconciler) reconcile(ctx context.Context, scope *Scope, cluster *clust
 	// Unlock any locks that might have been set during init process
 	r.KubeadmInitLock.Unlock(ctx, cluster)
 
-	// Short circuit the join operation if the connection to the workload cluster is down and it is required to create a token to perform the join.
-	// Note: it is not required to requeue, because the controller will get an event as soon as the connection is created.
-	if !r.ClusterCache.Connected(ctx, util.ObjectKey(scope.Cluster)) &&
+	// Short circuit the join operation if it is required to create a token to perform the join and the connection to the
+	// workload cluster is not available.
+	if res, wait := r.waitForConnection(ctx, scope.Cluster); wait &&
 		!config.Spec.JoinConfiguration.Discovery.File.IsDefined() && config.Spec.JoinConfiguration.Discovery.BootstrapToken.Token == "" {
 		conditions.Set(scope.Config, metav1.Condition{
 			Type:    bootstrapv1.KubeadmConfigDataSecretAvailableCondition,
@@ -382,7 +386,7 @@ func (r *Reconciler) reconcile(ctx context.Context, scope *Scope, cluster *clust
 			Message: "Waiting for connection to create a bootstrap token for kubeadm join",
 		})
 		r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitForConnectionKey(config, "CreateToken"), "Waiting for connection to create a bootstrap token for kubeadm join")
-		return ctrl.Result{}, nil
+		return res, nil
 	}
 	r.logRateLimiter.Forget(waitForConnectionKey(config, "CreateToken"))
 
@@ -393,6 +397,26 @@ func (r *Reconciler) reconcile(ctx context.Context, scope *Scope, cluster *clust
 
 	// It's a worker join
 	return r.joinWorker(ctx, scope)
+}
+
+// waitForConnection returns true if operations on the workload cluster have to wait for the connection, and the result
+// to return in this case.
+// Note: Operations wait as soon as a health probe fails, because calls to the workload cluster are likely to fail, while
+// the ClusterCache drops the connection only after a few consecutive failures.
+func (r *Reconciler) waitForConnection(ctx context.Context, cluster *clusterv1.Cluster) (ctrl.Result, bool) {
+	clusterKey := util.ObjectKey(cluster)
+
+	// Note: It is not required to requeue, because the controller will get an event as soon as the connection is created.
+	if !r.ClusterCache.Connected(ctx, clusterKey) {
+		return ctrl.Result{}, true
+	}
+
+	// Note: It is required to requeue, because there is no event if probes recover before the connection is dropped.
+	if r.ClusterCache.GetHealthCheckingState(ctx, clusterKey).ConsecutiveFailures > 0 {
+		return ctrl.Result{RequeueAfter: healthProbesFailingRequeueAfter}, true
+	}
+
+	return ctrl.Result{}, false
 }
 
 // waitForConnectionKey returns the key of the log lines about waiting for the connection to the workload cluster.
@@ -406,11 +430,10 @@ func (r *Reconciler) refreshBootstrapTokenIfNeeded(ctx context.Context, config *
 	log := ctrl.LoggerFrom(ctx)
 	token := config.Spec.JoinConfiguration.Discovery.BootstrapToken.Token
 
-	// Short circuit the refresh operation if the connection to the workload cluster is down.
-	// Note: it is not required to requeue, because the controller will get an event as soon as the connection is created.
-	if !r.ClusterCache.Connected(ctx, util.ObjectKey(scope.Cluster)) {
+	// Short circuit the refresh operation if the connection to the workload cluster is not available.
+	if res, wait := r.waitForConnection(ctx, scope.Cluster); wait {
 		r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitForConnectionKey(config, "RefreshToken"), "Waiting for connection to refresh the bootstrap token for kubeadm join")
-		return ctrl.Result{}, nil
+		return res, nil
 	}
 	r.logRateLimiter.Forget(waitForConnectionKey(config, "RefreshToken"))
 
@@ -487,11 +510,10 @@ func (r *Reconciler) rotateMachinePoolBootstrapToken(ctx context.Context, config
 	log := ctrl.LoggerFrom(ctx)
 	token := config.Spec.JoinConfiguration.Discovery.BootstrapToken.Token
 
-	// Short circuit the rotate operation if the connection to the workload cluster is down.
-	// Note: it is not required to requeue, because the controller will get an event as soon as the connection is created.
-	if !r.ClusterCache.Connected(ctx, util.ObjectKey(scope.Cluster)) {
+	// Short circuit the rotate operation if the connection to the workload cluster is not available.
+	if res, wait := r.waitForConnection(ctx, scope.Cluster); wait {
 		r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitForConnectionKey(config, "RotateToken"), "Waiting for connection to rotate the bootstrap token for kubeadm join")
-		return ctrl.Result{}, nil
+		return res, nil
 	}
 	r.logRateLimiter.Forget(waitForConnectionKey(config, "RotateToken"))
 

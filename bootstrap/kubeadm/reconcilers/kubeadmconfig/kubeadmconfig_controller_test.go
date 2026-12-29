@@ -778,56 +778,74 @@ func TestReconcileJoinWaitsForConnectionToCreateToken(t *testing.T) {
 		},
 	}
 
+	connections := []struct {
+		name             string
+		clusterCache     func() clustercache.ClusterCache
+		wantRequeueAfter time.Duration
+	}{
+		{
+			name:         "connection down",
+			clusterCache: clustercache.NewFakeEmptyClusterCache,
+		},
+		{
+			name: "health probes failing",
+			clusterCache: func() clustercache.ClusterCache {
+				return newClusterCacheWithFailingProbes(fake.NewClientBuilder().Build(), client.ObjectKeyFromObject(cluster))
+			},
+			wantRequeueAfter: healthProbesFailingRequeueAfter,
+		},
+	}
+
 	for _, rt := range useCases {
-		t.Run(rt.name, func(t *testing.T) {
-			g := NewWithT(t)
+		for _, connection := range connections {
+			t.Run(rt.name+", "+connection.name, func(t *testing.T) {
+				g := NewWithT(t)
 
-			config := rt.configBuilder(rt.machine.Namespace, rt.configName)
-			addKubeadmConfigToMachine(config, rt.machine)
+				config := rt.configBuilder(rt.machine.Namespace, rt.configName)
+				addKubeadmConfigToMachine(config, rt.machine)
 
-			objects := []client.Object{
-				cluster,
-				rt.machine,
-				config,
-			}
-			objects = append(objects, createSecrets(t, cluster, config)...)
-			myclient := fake.NewClientBuilder().WithObjects(objects...).WithStatusSubresource(&bootstrapv1.KubeadmConfig{}).Build()
-			remoteClient := fake.NewClientBuilder().Build()
-			k := &Reconciler{
-				Client:              myclient,
-				SecretCachingClient: myclient,
-				// Note: The empty ClusterCache has no connection to the workload cluster.
-				ClusterCache:    clustercache.NewFakeEmptyClusterCache(),
-				KubeadmInitLock: &myInitLocker{},
-				controller:      capicontrollerutil.NewFakeController(),
-			}
+				objects := []client.Object{
+					cluster,
+					rt.machine,
+					config,
+				}
+				objects = append(objects, createSecrets(t, cluster, config)...)
+				myclient := fake.NewClientBuilder().WithObjects(objects...).WithStatusSubresource(&bootstrapv1.KubeadmConfig{}).Build()
+				remoteClient := fake.NewClientBuilder().Build()
+				k := &Reconciler{
+					Client:              myclient,
+					SecretCachingClient: myclient,
+					ClusterCache:        connection.clusterCache(),
+					KubeadmInitLock:     &myInitLocker{},
+					controller:          capicontrollerutil.NewFakeController(),
+				}
 
-			request := ctrl.Request{
-				NamespacedName: client.ObjectKey{
-					Namespace: config.GetNamespace(),
-					Name:      rt.configName,
-				},
-			}
+				request := ctrl.Request{
+					NamespacedName: client.ObjectKey{
+						Namespace: config.GetNamespace(),
+						Name:      rt.configName,
+					},
+				}
 
-			// Without a connection a token cannot be created, so the reconcile must not fail and must not requeue
-			// (the controller gets an event as soon as the connection is created).
-			result, err := k.Reconcile(ctx, request)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(result.IsZero()).To(BeTrue())
+				// Without a connection a token cannot be created, so the reconcile must not fail.
+				result, err := k.Reconcile(ctx, request)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(result.RequeueAfter).To(Equal(connection.wantRequeueAfter))
 
-			cfg, err := getKubeadmConfig(myclient, rt.configName, metav1.NamespaceDefault)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(cfg.Spec.JoinConfiguration.Discovery.BootstrapToken.Token).To(BeEmpty())
-			g.Expect(ptr.Deref(cfg.Status.Initialization.DataSecretCreated, false)).To(BeFalse())
-			g.Expect(cfg.Status.DataSecretName).To(BeEmpty())
-			assertHasFalseCondition(g, myclient, request, bootstrapv1.KubeadmConfigDataSecretAvailableCondition, bootstrapv1.KubeadmConfigDataSecretNotAvailableReason)
-			c := conditions.Get(cfg, bootstrapv1.KubeadmConfigDataSecretAvailableCondition)
-			g.Expect(c.Message).To(ContainSubstring("Waiting for connection to create a bootstrap token"))
+				cfg, err := getKubeadmConfig(myclient, rt.configName, metav1.NamespaceDefault)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(cfg.Spec.JoinConfiguration.Discovery.BootstrapToken.Token).To(BeEmpty())
+				g.Expect(ptr.Deref(cfg.Status.Initialization.DataSecretCreated, false)).To(BeFalse())
+				g.Expect(cfg.Status.DataSecretName).To(BeEmpty())
+				assertHasFalseCondition(g, myclient, request, bootstrapv1.KubeadmConfigDataSecretAvailableCondition, bootstrapv1.KubeadmConfigDataSecretNotAvailableReason)
+				c := conditions.Get(cfg, bootstrapv1.KubeadmConfigDataSecretAvailableCondition)
+				g.Expect(c.Message).To(ContainSubstring("Waiting for connection to create a bootstrap token"))
 
-			// Once the connection is available the join proceeds.
-			k.ClusterCache = clustercache.NewFakeClusterCache(remoteClient, client.ObjectKey{Name: cluster.Name, Namespace: cluster.Namespace})
-			triggerAndVerifyFirstReconcileToSetDiscovery(g, k, myclient, request, rt.configName)
-		})
+				// Once the connection is available the join proceeds.
+				k.ClusterCache = clustercache.NewFakeClusterCache(remoteClient, client.ObjectKey{Name: cluster.Name, Namespace: cluster.Namespace})
+				triggerAndVerifyFirstReconcileToSetDiscovery(g, k, myclient, request, rt.configName)
+			})
+		}
 	}
 }
 
@@ -1226,6 +1244,29 @@ func TestBootstrapTokenTTLExtension(t *testing.T) {
 		g.Expect(bytes.Equal(tokenExpires[i], item.Data[bootstrapapi.BootstrapTokenExpirationKey])).To(BeTrue())
 	}
 
+	t.Log("Ensure that the token secret is not updated while health probes are failing, even if expiration time is soon")
+
+	connectedClusterCache := k.ClusterCache
+	k.ClusterCache = newClusterCacheWithFailingProbes(remoteClient, client.ObjectKeyFromObject(cluster))
+	for i, item := range l.Items {
+		l.Items[i].Data[bootstrapapi.BootstrapTokenExpirationKey] = []byte(time.Now().UTC().Add(k.TokenTTL / 2).Format(time.RFC3339))
+		g.Expect(remoteClient.Update(ctx, &l.Items[i])).To(Succeed())
+		tokenExpires[i] = item.Data[bootstrapapi.BootstrapTokenExpirationKey]
+	}
+
+	for _, name := range []string{"worker-join-cfg", "control-plane-join-cfg"} {
+		result, err := k.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: name}})
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(result.RequeueAfter).To(Equal(healthProbesFailingRequeueAfter))
+	}
+
+	l = &corev1.SecretList{}
+	g.Expect(remoteClient.List(ctx, l, client.ListOption(client.InNamespace(metav1.NamespaceSystem)))).To(Succeed())
+	for i, item := range l.Items {
+		g.Expect(bytes.Equal(tokenExpires[i], item.Data[bootstrapapi.BootstrapTokenExpirationKey])).To(BeTrue())
+	}
+	k.ClusterCache = connectedClusterCache
+
 	t.Log("Ensure that the token secret is updated if expiration time is soon")
 
 	for i, item := range l.Items {
@@ -1532,6 +1573,17 @@ func TestBootstrapTokenRotationMachinePool(t *testing.T) {
 	result, err = k.Reconcile(ctx, request)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(result.IsZero()).To(BeTrue())
+
+	t.Log("When health probes are failing, the token is not rotated and the reconcile is requeued")
+
+	k.ClusterCache = newClusterCacheWithFailingProbes(remoteClient, client.ObjectKeyFromObject(cluster))
+	result, err = k.Reconcile(ctx, request)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(healthProbesFailingRequeueAfter))
+
+	l = &corev1.SecretList{}
+	g.Expect(remoteClient.List(ctx, l, client.ListOption(client.InNamespace(metav1.NamespaceSystem)))).To(Succeed())
+	g.Expect(l.Items).To(HaveLen(1))
 	k.ClusterCache = connectedClusterCache
 
 	l = &corev1.SecretList{}
@@ -3215,4 +3267,17 @@ func triggerAndVerifyFirstReconcileToSetDiscovery(g Gomega, k *Reconciler, c cli
 	g.Expect(cfg.Spec.JoinConfiguration.Discovery.BootstrapToken.APIServerEndpoint).ToNot(BeEmpty())
 	g.Expect(cfg.Spec.JoinConfiguration.Discovery.BootstrapToken.CACertHashes).ToNot(BeEmpty())
 	g.Expect(ptr.Deref(cfg.Status.Initialization.DataSecretCreated, false)).To(BeFalse())
+}
+
+// clusterCacheWithFailingProbes is a ClusterCache that is still connected to the workload cluster, but whose health probes are failing.
+type clusterCacheWithFailingProbes struct {
+	clustercache.ClusterCache
+}
+
+func newClusterCacheWithFailingProbes(workloadClient client.Client, clusterKey client.ObjectKey) clustercache.ClusterCache {
+	return &clusterCacheWithFailingProbes{ClusterCache: clustercache.NewFakeClusterCache(workloadClient, clusterKey)}
+}
+
+func (cc *clusterCacheWithFailingProbes) GetHealthCheckingState(_ context.Context, _ client.ObjectKey) clustercache.HealthCheckingState {
+	return clustercache.HealthCheckingState{ConsecutiveFailures: 1}
 }

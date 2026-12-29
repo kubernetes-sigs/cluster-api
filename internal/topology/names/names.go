@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"fmt"
 	"text/template"
+	"text/template/parse"
 
 	pkgerrors "github.com/pkg/errors"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
@@ -137,6 +138,10 @@ func (g *templateGenerator) GenerateName() (string, error) {
 		return "", pkgerrors.Wrapf(err, "parsing template %q", g.template)
 	}
 
+	if err := checkTemplateWorkBound(tpl.Root, g.data); err != nil {
+		return "", err
+	}
+
 	var buf bytes.Buffer
 	if err := tpl.Execute(&buf, g.data); err != nil {
 		return "", pkgerrors.Wrap(err, "rendering template")
@@ -151,6 +156,106 @@ func (g *templateGenerator) GenerateName() (string, error) {
 	}
 
 	return name, nil
+}
+
+// maxTemplateActions bounds the total number of template actions a naming
+// template may execute during a single GenerateName call, where every action
+// inside a {{range}} counts once per iteration of that range. Name templates
+// are short strings producing short names; no legitimate name template comes
+// anywhere near this bound. Without a bound that covers iteration (an output
+// limit alone is not enough, because an empty loop body writes nothing), a
+// template such as 56 nested {{range $}} loops over the data map -- which
+// fits easily inside the naming template length limit -- would execute
+// 3^56 iterations and hang the caller (an admission webhook or the topology
+// controller) forever, leaving a permanently CPU-bound goroutine behind.
+const maxTemplateActions = 100000
+
+// checkTemplateWorkBound rejects templates whose worst-case number of
+// executed actions, estimated from the parse tree and the actual data
+// supplied to the template, exceeds maxTemplateActions. The estimate is an
+// upper bound: every range is assumed to iterate over the largest rangeable
+// value in the data (the largest map or the longest string), so a template
+// that passes this check cannot execute more actions than the bound, and a
+// template that fails it is rejected before any execution happens.
+func checkTemplateWorkBound(root *parse.ListNode, data map[string]any) error {
+	if actions := countTemplateActions(root, maxRangeableSize(data), 1); actions > maxTemplateActions {
+		return pkgerrors.Errorf("template exceeds the maximum allowed execution work: more than %d template actions", maxTemplateActions)
+	}
+	return nil
+}
+
+// maxRangeableSize returns the largest number of iterations a single
+// {{range}} action over any value reachable from data could perform: the
+// length of the largest map or string in the data. Other values cannot be
+// ranged over more than once.
+func maxRangeableSize(data any) int {
+	switch v := data.(type) {
+	case map[string]any:
+		size := len(v)
+		for _, elem := range v {
+			if elemSize := maxRangeableSize(elem); elemSize > size {
+				size = elemSize
+			}
+		}
+		return size
+	case string:
+		return len(v)
+	default:
+		return 1
+	}
+}
+
+// countTemplateActions counts the actions under node, where each action
+// counts once per iteration of every {{range}} enclosing it (multiplier).
+// The count is capped at maxTemplateActions+1 to keep the arithmetic
+// bounded on adversarial templates.
+func countTemplateActions(node parse.Node, rangeBound, multiplier int) int {
+	count := 0
+	add := func(n int) {
+		count += n
+		if count > maxTemplateActions {
+			count = maxTemplateActions + 1
+		}
+	}
+	switch n := node.(type) {
+	case *parse.ListNode:
+		if n == nil {
+			return 0
+		}
+		for _, child := range n.Nodes {
+			add(countTemplateActions(child, rangeBound, multiplier))
+			if count > maxTemplateActions {
+				return count
+			}
+		}
+	case *parse.RangeNode:
+		// The range action itself runs once per enclosing iteration; its
+		// body runs rangeBound times as often. The multiplier is capped
+		// before multiplying so adversarial nesting cannot overflow it
+		// back to a small number.
+		add(multiplier)
+		innerMultiplier := maxTemplateActions + 1
+		if rangeBound > 0 && multiplier <= maxTemplateActions/rangeBound {
+			innerMultiplier = multiplier * rangeBound
+		}
+		add(countTemplateActions(n.List, rangeBound, innerMultiplier))
+		add(countTemplateActions(n.ElseList, rangeBound, multiplier))
+	case *parse.IfNode:
+		add(multiplier)
+		add(countTemplateActions(n.List, rangeBound, multiplier))
+		add(countTemplateActions(n.ElseList, rangeBound, multiplier))
+	case *parse.WithNode:
+		add(multiplier)
+		add(countTemplateActions(n.List, rangeBound, multiplier))
+		add(countTemplateActions(n.ElseList, rangeBound, multiplier))
+	case *parse.TemplateNode:
+		add(multiplier)
+	default:
+		// Every other action (field access, function call, ...) runs once
+		// per enclosing iteration.
+		add(multiplier)
+	}
+	return count
 }
 
 // BootstrapTemplateNamePrefix calculates the name prefix for a BootstrapTemplate.

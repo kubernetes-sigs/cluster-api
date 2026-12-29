@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	. "github.com/onsi/gomega"
+	pkgerrors "github.com/pkg/errors"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
@@ -55,7 +56,7 @@ func TestKubeadmControlPlaneReconciler_setControlPlaneInitialized(t *testing.T) 
 			},
 		})
 
-		err := setControlPlaneInitialized(ctx, controlPlane)
+		err := (&Reconciler{}).setControlPlaneInitialized(ctx, controlPlane)
 		g.Expect(err).ToNot(HaveOccurred())
 
 		g.Expect(ptr.Deref(controlPlane.KCP.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
@@ -84,7 +85,7 @@ func TestKubeadmControlPlaneReconciler_setControlPlaneInitialized(t *testing.T) 
 			},
 		})
 
-		err := setControlPlaneInitialized(ctx, controlPlane)
+		err := (&Reconciler{}).setControlPlaneInitialized(ctx, controlPlane)
 		g.Expect(err).ToNot(HaveOccurred())
 
 		g.Expect(ptr.Deref(controlPlane.KCP.Status.Initialization.ControlPlaneInitialized, false)).To(BeTrue())
@@ -130,7 +131,7 @@ func TestKubeadmControlPlaneReconciler_setControlPlaneInitialized(t *testing.T) 
 			},
 		})
 
-		err := setControlPlaneInitialized(ctx, controlPlane)
+		err := (&Reconciler{}).setControlPlaneInitialized(ctx, controlPlane)
 		g.Expect(err).ToNot(HaveOccurred())
 
 		g.Expect(ptr.Deref(controlPlane.KCP.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
@@ -159,7 +160,7 @@ func TestKubeadmControlPlaneReconciler_setControlPlaneInitialized(t *testing.T) 
 			},
 		})
 
-		err := setControlPlaneInitialized(ctx, controlPlane)
+		err := (&Reconciler{}).setControlPlaneInitialized(ctx, controlPlane)
 		g.Expect(err).ToNot(HaveOccurred())
 
 		g.Expect(ptr.Deref(controlPlane.KCP.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
@@ -172,6 +173,33 @@ func TestKubeadmControlPlaneReconciler_setControlPlaneInitialized(t *testing.T) 
 			Status: metav1.ConditionFalse,
 			Reason: controlplanev1.KubeadmControlPlaneNotInitializedReason,
 		}, conditions.IgnoreLastTransitionTime(true)))
+	})
+	t.Run("no error if there is no connection to the workload cluster", func(t *testing.T) {
+		g := NewWithT(t)
+		controlPlane := &pkg.ControlPlane{
+			Cluster: &clusterv1.Cluster{},
+			KCP:     &controlplanev1.KubeadmControlPlane{},
+		}
+		controlPlane.InjectTestManagementCluster(&fakeManagementCluster{
+			WorkloadErr: &pkg.RemoteClusterConnectionError{Name: "default/foo", Err: clustercache.ErrClusterNotConnected},
+		})
+
+		r := &Reconciler{}
+		g.Expect(r.setControlPlaneInitialized(ctx, controlPlane)).To(Succeed())
+		g.Expect(ptr.Deref(controlPlane.KCP.Status.Initialization.ControlPlaneInitialized, false)).To(BeFalse())
+	})
+	t.Run("error if the workload cluster cannot be created for other reasons", func(t *testing.T) {
+		g := NewWithT(t)
+		controlPlane := &pkg.ControlPlane{
+			Cluster: &clusterv1.Cluster{},
+			KCP:     &controlplanev1.KubeadmControlPlane{},
+		}
+		controlPlane.InjectTestManagementCluster(&fakeManagementCluster{
+			WorkloadErr: pkgerrors.New("failed to get etcd CA"),
+		})
+
+		r := &Reconciler{}
+		g.Expect(r.setControlPlaneInitialized(ctx, controlPlane)).To(MatchError(ContainSubstring("failed to create remote cluster client: failed to get etcd CA")))
 	})
 }
 
@@ -2457,6 +2485,18 @@ func TestKubeadmControlPlaneReconciler_updateStatusNoMachines(t *testing.T) {
 	g.Expect(kcp.Status.Deprecated.V1Beta1.UnavailableReplicas).To(BeEquivalentTo(0))
 	g.Expect(kcp.Status.Deprecated.V1Beta1.FailureMessage).To(BeNil())
 	g.Expect(kcp.Status.Deprecated.V1Beta1.FailureReason).To(BeEquivalentTo(""))
+
+	// Without a connection to the workload cluster the status update must not fail.
+	controlPlane = &pkg.ControlPlane{
+		KCP:     kcp,
+		Cluster: cluster,
+	}
+	controlPlane.InjectTestManagementCluster(&fakeManagementCluster{
+		WorkloadErr: &pkg.RemoteClusterConnectionError{Name: "default/foo", Err: clustercache.ErrClusterNotConnected},
+	})
+	r.ClusterCache = &fakeClusterCache{}
+	g.Expect(r.updateStatus(ctx, controlPlane)).To(Succeed())
+	g.Expect(r.updateV1Beta1Status(ctx, controlPlane)).To(Succeed())
 }
 
 func TestKubeadmControlPlaneReconciler_setLastRemediation(t *testing.T) {

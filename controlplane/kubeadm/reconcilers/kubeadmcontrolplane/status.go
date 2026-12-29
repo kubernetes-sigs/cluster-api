@@ -110,9 +110,9 @@ func (r *Reconciler) updateV1Beta1Status(ctx context.Context, controlPlane *pkg.
 	}
 
 	if !v1beta1conditions.IsTrue(controlPlane.KCP, controlplanev1.AvailableV1Beta1Condition) {
-		workloadCluster, err := controlPlane.GetWorkloadCluster(ctx)
-		if err != nil {
-			return pkgerrors.Wrap(err, "failed to create remote cluster client")
+		workloadCluster, connected, err := r.getWorkloadClusterIfConnected(ctx, controlPlane)
+		if err != nil || !connected {
+			return err
 		}
 
 		hasKubeadmConfig, err := workloadCluster.HasKubeadmConfig(ctx)
@@ -156,7 +156,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, controlPlane *pkg.Control
 	}
 
 	allErrors := []error{}
-	if err := setControlPlaneInitialized(ctx, controlPlane); err != nil {
+	if err := r.setControlPlaneInitialized(ctx, controlPlane); err != nil {
 		allErrors = append(allErrors, err)
 	}
 	setReplicas(ctx, controlPlane.KCP, controlPlane.Machines)
@@ -180,7 +180,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, controlPlane *pkg.Control
 // setControlPlaneInitialized surface control plane initialized when it is possible to check that the Kubeadm config exists in the workload cluster;
 // this is considered a proxy information about the API Server being up and running and kubeadm init successfully completed.
 // Note: This only gets initialized once and does not change if the kubeadm config map goes away.
-func setControlPlaneInitialized(ctx context.Context, controlPlane *pkg.ControlPlane) error {
+func (r *Reconciler) setControlPlaneInitialized(ctx context.Context, controlPlane *pkg.ControlPlane) error {
 	if !ptr.Deref(controlPlane.KCP.Status.Initialization.ControlPlaneInitialized, false) {
 		// If the control plane has only one machine, and this machine is marked for remediation or in the process of deleting,
 		// do not check for control plane initialized.
@@ -197,9 +197,9 @@ func setControlPlaneInitialized(ctx context.Context, controlPlane *pkg.ControlPl
 			}
 		}
 
-		workloadCluster, err := controlPlane.GetWorkloadCluster(ctx)
-		if err != nil {
-			return pkgerrors.Wrap(err, "failed to create remote cluster client")
+		workloadCluster, connected, err := r.getWorkloadClusterIfConnected(ctx, controlPlane)
+		if err != nil || !connected {
+			return err
 		}
 		hasKubeadmConfig, err := workloadCluster.HasKubeadmConfig(ctx)
 		if err != nil {
@@ -211,6 +211,27 @@ func setControlPlaneInitialized(ctx context.Context, controlPlane *pkg.ControlPl
 		}
 	}
 	return nil
+}
+
+// getWorkloadClusterIfConnected returns the WorkloadCluster, or false if there is no connection to the workload cluster.
+// Note: Not being connected is not an error, e.g. while the control plane is being provisioned the kubeconfig Secret
+// exists before the API server is reachable. It is not required to requeue, because the controller will get an event as
+// soon as the connection is created.
+func (r *Reconciler) getWorkloadClusterIfConnected(ctx context.Context, controlPlane *pkg.ControlPlane) (pkg.WorkloadCluster, bool, error) {
+	log := ctrl.LoggerFrom(ctx)
+
+	workloadCluster, err := controlPlane.GetWorkloadCluster(ctx)
+	if err != nil {
+		if pkgerrors.Is(err, clustercache.ErrClusterNotConnected) {
+			r.logRateLimiter.InfoAtMostEvery(log, logRateLimitInterval, waitingForWorkloadClusterKey(controlPlane.KCP),
+				"Waiting for connection to the workload cluster")
+			return nil, false, nil
+		}
+		return nil, false, pkgerrors.Wrap(err, "failed to create remote cluster client")
+	}
+	r.logRateLimiter.Forget(waitingForWorkloadClusterKey(controlPlane.KCP))
+
+	return workloadCluster, true, nil
 }
 
 func setReplicas(_ context.Context, kcp *controlplanev1.KubeadmControlPlane, machines collections.Machines) {

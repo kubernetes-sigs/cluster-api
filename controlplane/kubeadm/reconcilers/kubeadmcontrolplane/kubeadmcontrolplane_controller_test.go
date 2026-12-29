@@ -3613,6 +3613,57 @@ func TestKubeadmControlPlaneReconciler_reconcileWaitingForConnection(t *testing.
 	}
 }
 
+func TestKubeadmControlPlaneReconciler_reconcileSingleReplicaWithoutConnection(t *testing.T) {
+	g := NewWithT(t)
+
+	// A control plane with a single replica being provisioned: the only Machine exists, the API server is not reachable yet.
+	cluster, kcp, tmpl := createClusterWithControlPlane(metav1.NamespaceDefault)
+	cluster.Spec.ControlPlaneEndpoint = clusterv1.APIEndpoint{Host: "nodomain.example.com", Port: 6443}
+	cluster.Status.Initialization.InfrastructureProvisioned = new(true)
+	kcp.Spec.Replicas = new(int32(1))
+	machine := &clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{
+		Name:      "m1",
+		Namespace: cluster.Namespace,
+		// Note: Without managedFields the reconcile stops early to mitigate the managedFields issue.
+		ManagedFields: []metav1.ManagedFieldsEntry{{
+			Manager:    kcpManagerName,
+			Operation:  metav1.ManagedFieldsOperationApply,
+			APIVersion: clusterv1.GroupVersion.String(),
+		}},
+	}}
+
+	// Note: The reconcile patches the status of the Machine.
+	fakeClient := fake.NewClientBuilder().
+		WithObjects(builder.GenericInfrastructureMachineTemplateCRD, cluster.DeepCopy(), kcp.DeepCopy(), tmpl.DeepCopy(),
+			&clusterv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: machine.Name, Namespace: machine.Namespace}}).
+		WithStatusSubresource(&controlplanev1.KubeadmControlPlane{}, &clusterv1.Machine{}).
+		Build()
+	r := &Reconciler{
+		Client:              fakeClient,
+		SecretCachingClient: fakeClient,
+		DynamicCache:        dynamiccache.NewFakeDynamicCache(fakeClient, setup.DynamicCacheOptions()),
+		ClusterCache:        &fakeClusterCache{},
+		recorder:            record.NewFakeRecorder(32),
+		ssaCache:            ssa.NewCache("test-controller"),
+		managementCluster: &fakeManagementCluster{
+			Reader:      fakeClient,
+			WorkloadErr: &pkg.RemoteClusterConnectionError{Name: util.ObjectKey(cluster).String(), Err: clustercache.ErrClusterNotConnected},
+		},
+	}
+
+	controlPlane := &pkg.ControlPlane{
+		KCP:      kcp,
+		Cluster:  cluster,
+		Machines: collections.FromMachines(machine),
+	}
+	controlPlane.InjectTestManagementCluster(r.managementCluster)
+
+	// Not being connected is not an error, and there is no requeue because there is an event when the connection is created.
+	result, err := r.reconcile(ctx, controlPlane)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{}))
+}
+
 func TestKubeadmControlPlaneReconciler_forwardLeaderShip(t *testing.T) {
 	now := time.Now()
 	m := &clusterv1.Machine{

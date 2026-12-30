@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -92,6 +93,7 @@ func Validate(c, oldC *bootstrapv1.KubeadmConfigSpec, isKCP bool, pathPrefix *fi
 
 	allErrs = append(allErrs, validateFiles(c, pathPrefix)...)
 	allErrs = append(allErrs, validateImageRepositories(c, oldC, pathPrefix)...)
+	allErrs = append(allErrs, validateURLs(c, oldC, pathPrefix)...)
 	allErrs = append(allErrs, validateUsers(c, pathPrefix)...)
 	allErrs = append(allErrs, validateIgnition(c, pathPrefix)...)
 	allErrs = append(allErrs, validateDiskSetup(c, pathPrefix)...)
@@ -171,6 +173,52 @@ func validateImageRepositories(c, oldC *bootstrapv1.KubeadmConfigSpec, pathPrefi
 		}
 		if err := container.ValidateImageRepository(f.newValue); err != nil {
 			allErrs = append(allErrs, field.Invalid(f.path, f.newValue, fmt.Sprintf("must be a valid image repository: %v", err)))
+		}
+	}
+
+	return allErrs
+}
+
+// validateURLs ensures the URL and endpoint fields of the KubeadmConfigSpec are valid.
+// oldC is nil on create. On update only changed values are validated, so objects created before this
+// validation existed can still be updated.
+func validateURLs(c, oldC *bootstrapv1.KubeadmConfigSpec, pathPrefix *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+
+	var oldCluster bootstrapv1.KubeConfigCluster
+	var oldEndpoints sets.Set[string]
+	if oldC != nil {
+		oldCluster = oldC.JoinConfiguration.Discovery.File.KubeConfig.Cluster
+		oldEndpoints = sets.New(oldC.ClusterConfiguration.Etcd.External.Endpoints...)
+	}
+
+	newCluster := c.JoinConfiguration.Discovery.File.KubeConfig.Cluster
+	clusterPath := pathPrefix.Child("joinConfiguration", "discovery", "file", "kubeConfig", "cluster")
+
+	for _, f := range []struct {
+		path               *field.Path
+		newValue, oldValue string
+		allowedSchemes     []string
+	}{
+		// Note: server defaults to https:// + Cluster.spec.controlPlaneEndpoint, so only https is allowed.
+		{clusterPath.Child("server"), newCluster.Server, oldCluster.Server, []string{"https"}},
+		{clusterPath.Child("proxyURL"), newCluster.ProxyURL, oldCluster.ProxyURL, []string{"http", "https", "socks5"}},
+	} {
+		if f.newValue == "" || f.newValue == f.oldValue {
+			continue
+		}
+		if err := container.ValidateURL(f.newValue, f.allowedSchemes...); err != nil {
+			allErrs = append(allErrs, field.Invalid(f.path, f.newValue, fmt.Sprintf("must be a valid URL: %v", err)))
+		}
+	}
+
+	endpointsPath := pathPrefix.Child("clusterConfiguration", "etcd", "external", "endpoints")
+	for i, endpoint := range c.ClusterConfiguration.Etcd.External.Endpoints {
+		if oldEndpoints.Has(endpoint) {
+			continue
+		}
+		if err := container.ValidateURL(endpoint, "http", "https"); err != nil {
+			allErrs = append(allErrs, field.Invalid(endpointsPath.Index(i), endpoint, fmt.Sprintf("must be a valid URL: %v", err)))
 		}
 	}
 

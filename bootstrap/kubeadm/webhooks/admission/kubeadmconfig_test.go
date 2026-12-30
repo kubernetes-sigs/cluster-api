@@ -44,6 +44,36 @@ func TestKubeadmConfigValidate(t *testing.T) {
 		}
 	}
 
+	withJoinConfiguration := func(jc bootstrapv1.JoinConfiguration) *bootstrapv1.KubeadmConfig {
+		return &bootstrapv1.KubeadmConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "baz",
+				Namespace: metav1.NamespaceDefault,
+			},
+			Spec: bootstrapv1.KubeadmConfigSpec{
+				JoinConfiguration: jc,
+			},
+		}
+	}
+
+	withKubeConfigCluster := func(cluster bootstrapv1.KubeConfigCluster) *bootstrapv1.KubeadmConfig {
+		return withJoinConfiguration(bootstrapv1.JoinConfiguration{
+			Discovery: bootstrapv1.Discovery{
+				File: bootstrapv1.FileDiscovery{
+					KubeConfig: bootstrapv1.FileDiscoveryKubeConfig{
+						Cluster: cluster,
+					},
+				},
+			},
+		})
+	}
+
+	withExternalEtcdEndpoints := func(endpoints ...string) *bootstrapv1.KubeadmConfig {
+		return withClusterConfiguration(bootstrapv1.ClusterConfiguration{
+			Etcd: bootstrapv1.Etcd{External: bootstrapv1.ExternalEtcd{Endpoints: endpoints}},
+		})
+	}
+
 	cases := map[string]struct {
 		in *bootstrapv1.KubeadmConfig
 		// old is only set for update-only cases, where validation depends on the previous object.
@@ -630,6 +660,68 @@ func TestKubeadmConfigValidate(t *testing.T) {
 			old: withClusterConfiguration(bootstrapv1.ClusterConfiguration{
 				ImageRepository: "registry.contoso.com/kubernetes\n",
 			}),
+		},
+		"valid discovery file kubeConfig cluster": {
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				Server:   "https://cluster.contoso.com:6443",
+				ProxyURL: "socks5://proxy.contoso.com:1080",
+			}),
+		},
+		"invalid discovery file kubeConfig cluster.server": {
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				Server: "https://cluster.contoso.com:6443\n",
+			}),
+			expectErr: true,
+		},
+		"discovery file kubeConfig cluster.server with a scheme other than https": {
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				Server: "http://cluster.contoso.com:6443",
+			}),
+			expectErr: true,
+		},
+		"discovery file kubeConfig cluster.server without a scheme": {
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				Server: "cluster.contoso.com:6443",
+			}),
+			expectErr: true,
+		},
+		"invalid discovery file kubeConfig cluster.proxyURL": {
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				ProxyURL: "socks5://proxy.contoso.com:1080 ",
+			}),
+			expectErr: true,
+		},
+		"discovery file kubeConfig cluster.proxyURL with an unsupported scheme": {
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				ProxyURL: "ftp://proxy.contoso.com:1080",
+			}),
+			expectErr: true,
+		},
+		"unchanged invalid discovery file kubeConfig cluster.server on update": {
+			// Objects created before the validation was added can still be updated as long as the value does not change.
+			in: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				Server: "https://cluster.contoso.com:6443\n",
+			}),
+			old: withKubeConfigCluster(bootstrapv1.KubeConfigCluster{
+				Server: "https://cluster.contoso.com:6443\n",
+			}),
+		},
+		"valid etcd.external.endpoints": {
+			in: withExternalEtcdEndpoints("https://etcd-1.contoso.com:2379", "http://192.168.0.1:2379"),
+		},
+		"invalid etcd.external.endpoints": {
+			in:        withExternalEtcdEndpoints("https://etcd-1.contoso.com:2379", "https://etcd-2.contoso.com:2379\n"),
+			expectErr: true,
+		},
+		"unchanged invalid etcd.external.endpoints on update": {
+			// Objects created before the validation was added can still be updated as long as the values do not change.
+			in:  withExternalEtcdEndpoints("https://etcd-1.contoso.com:2379\n"),
+			old: withExternalEtcdEndpoints("https://etcd-1.contoso.com:2379\n"),
+		},
+		"added invalid etcd.external.endpoint on update": {
+			in:        withExternalEtcdEndpoints("https://etcd-1.contoso.com:2379\n", "https://etcd-2.contoso.com:2379\n"),
+			old:       withExternalEtcdEndpoints("https://etcd-1.contoso.com:2379\n"),
+			expectErr: true,
 		},
 	}
 

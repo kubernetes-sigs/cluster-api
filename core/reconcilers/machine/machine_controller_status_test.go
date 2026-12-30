@@ -359,7 +359,7 @@ func TestSetInfrastructureReadyCondition(t *testing.T) {
 			},
 		},
 		{
-			name:    "Use status.InfrastructureReady flag as a fallback Ready condition from infra machine is missing",
+			name:    "Use status.initialization.infrastructureProvisioned flag as a fallback Ready condition from infra machine is missing",
 			machine: defaultMachine.DeepCopy(),
 			infraMachine: &contractv1.InfraMachine{
 				ObjectMeta: metav1.ObjectMeta{
@@ -377,7 +377,7 @@ func TestSetInfrastructureReadyCondition(t *testing.T) {
 			},
 		},
 		{
-			name: "Use status.InfrastructureReady flag as a fallback Ready condition from infra machine is missing (ready true)",
+			name: "Use status.initialization.infrastructureProvisioned flag as a fallback Ready condition from infra machine is missing (ready true)",
 			machine: func() *clusterv1.Machine {
 				m := defaultMachine.DeepCopy()
 				m.Status.Initialization.InfrastructureProvisioned = new(true)
@@ -656,7 +656,7 @@ func TestSetNodeHealthyAndReadyConditions(t *testing.T) {
 		expectConditions     []metav1.Condition
 	}{
 		{
-			name: "Cluster status.infrastructureReady is false",
+			name: "Cluster status.initialization.infrastructureProvisioned is false",
 			cluster: func() *clusterv1.Cluster {
 				c := defaultCluster.DeepCopy()
 				c.Status.Initialization.InfrastructureProvisioned = new(false)
@@ -2941,7 +2941,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -2994,7 +2994,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3038,7 +3038,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3110,7 +3110,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3201,7 +3201,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3280,7 +3280,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3360,7 +3360,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3446,7 +3446,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())
@@ -3519,7 +3519,7 @@ func TestReconcileMachinePhases(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret = kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.Create(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())

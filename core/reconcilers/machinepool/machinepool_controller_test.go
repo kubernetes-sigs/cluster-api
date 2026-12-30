@@ -1031,17 +1031,17 @@ func TestMachinePoolConditions(t *testing.T) {
 	}
 
 	testcases := []struct {
-		name                string
-		dataSecretCreated   bool
-		infrastructureReady bool
-		expectError         bool
-		beforeFunc          func(bootstrap, infra *unstructured.Unstructured, mp *clusterv1.MachinePool, nodeList *corev1.NodeList)
-		conditionAssertFunc func(t *testing.T, getter v1beta1conditions.Getter)
+		name                      string
+		dataSecretCreated         bool
+		infrastructureProvisioned bool
+		expectError               bool
+		beforeFunc                func(bootstrap, infra *unstructured.Unstructured, mp *clusterv1.MachinePool, nodeList *corev1.NodeList)
+		conditionAssertFunc       func(t *testing.T, getter v1beta1conditions.Getter)
 	}{
 		{
-			name:                "all conditions true",
-			dataSecretCreated:   true,
-			infrastructureReady: true,
+			name:                      "all conditions true",
+			dataSecretCreated:         true,
+			infrastructureProvisioned: true,
 			beforeFunc: func(_, _ *unstructured.Unstructured, mp *clusterv1.MachinePool, _ *corev1.NodeList) {
 				mp.Spec.ProviderIDList = []string{"azure://westus2/id-node-4", "aws://us-east-1/id-node-1"}
 				mp.Status.NodeRefs = []corev1.ObjectReference{
@@ -1068,9 +1068,9 @@ func TestMachinePoolConditions(t *testing.T) {
 			},
 		},
 		{
-			name:                "boostrap not ready",
-			dataSecretCreated:   false,
-			infrastructureReady: true,
+			name:                      "boostrap not ready",
+			dataSecretCreated:         false,
+			infrastructureProvisioned: true,
 			beforeFunc: func(bootstrap, _ *unstructured.Unstructured, _ *clusterv1.MachinePool, _ *corev1.NodeList) {
 				addConditionsToExternal(bootstrap, clusterv1.Conditions{
 					{
@@ -1098,9 +1098,9 @@ func TestMachinePoolConditions(t *testing.T) {
 			},
 		},
 		{
-			name:                "bootstrap not ready with fallback condition",
-			dataSecretCreated:   false,
-			infrastructureReady: true,
+			name:                      "bootstrap not ready with fallback condition",
+			dataSecretCreated:         false,
+			infrastructureProvisioned: true,
 			conditionAssertFunc: func(t *testing.T, getter v1beta1conditions.Getter) {
 				t.Helper()
 				g := NewWithT(t)
@@ -1115,9 +1115,9 @@ func TestMachinePoolConditions(t *testing.T) {
 			},
 		},
 		{
-			name:                "infrastructure not ready",
-			dataSecretCreated:   true,
-			infrastructureReady: false,
+			name:                      "infrastructure not ready",
+			dataSecretCreated:         true,
+			infrastructureProvisioned: false,
 			beforeFunc: func(_, infra *unstructured.Unstructured, _ *clusterv1.MachinePool, _ *corev1.NodeList) {
 				addConditionsToExternal(infra, clusterv1.Conditions{
 					{
@@ -1140,9 +1140,9 @@ func TestMachinePoolConditions(t *testing.T) {
 			},
 		},
 		{
-			name:                "infrastructure not ready with fallback condition",
-			dataSecretCreated:   true,
-			infrastructureReady: false,
+			name:                      "infrastructure not ready with fallback condition",
+			dataSecretCreated:         true,
+			infrastructureProvisioned: false,
 			conditionAssertFunc: func(t *testing.T, getter v1beta1conditions.Getter) {
 				t.Helper()
 				g := NewWithT(t)
@@ -1184,7 +1184,7 @@ func TestMachinePoolConditions(t *testing.T) {
 
 			// setup objects
 			bootstrap := bootstrapConfig(tt.dataSecretCreated)
-			infra := infraConfig(tt.infrastructureReady)
+			infra := infraConfig(tt.infrastructureProvisioned)
 			mp := machinePool.DeepCopy()
 			nodes := nodeList.DeepCopy()
 			if tt.beforeFunc != nil {

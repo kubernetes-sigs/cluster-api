@@ -309,7 +309,7 @@ func (r *Reconciler) reconcile(ctx context.Context, scope *Scope, cluster *clust
 			Type:    bootstrapv1.KubeadmConfigDataSecretAvailableCondition,
 			Status:  metav1.ConditionFalse,
 			Reason:  bootstrapv1.KubeadmConfigDataSecretNotAvailableReason,
-			Message: "Waiting for Cluster status.infrastructureReady to be true",
+			Message: "Waiting for Cluster status.initialization.infrastructureProvisioned to be true",
 		})
 		return ctrl.Result{}, nil
 	// Reconcile status for machines that already have a secret reference, but our status isn't up to date.

@@ -114,13 +114,13 @@ func TestReconcile(t *testing.T) {
 		return []ctrl.Request{{NamespacedName: client.ObjectKeyFromObject(o)}}
 	}).Start(ctx, clusterQueue)).To(Succeed())
 
-	// Reconcile, Cluster.Status.InfrastructureReady == false
+	// Reconcile, Cluster.Status.Initialization.InfrastructureProvisioned == false
 	// => we expect no requeue.
 	res, err := cc.Reconcile(ctx, reconcile.Request{NamespacedName: clusterKey})
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 
-	// Set Cluster.Status.InfrastructureReady == true
+	// Set Cluster.Status.Initialization.InfrastructureProvisioned == true
 	patch := client.MergeFrom(testCluster.DeepCopy())
 	testCluster.Status.Initialization.InfrastructureProvisioned = new(true)
 	g.Expect(env.Status().Patch(ctx, testCluster, patch)).To(Succeed())
@@ -132,7 +132,7 @@ func TestReconcile(t *testing.T) {
 	}
 	g.Expect(env.Patch(ctx, testCluster, patch)).To(Succeed())
 	// Sanity check that the clusterFIlter does not include the cluster now
-	g.Expect(cc.clusterFilter(testCluster)).To((BeFalse()))
+	g.Expect(cc.clusterFilter(testCluster)).To(BeFalse())
 
 	// Reconcile, cluster should be ignored now
 	// => no requeue, no cluster accessor created
@@ -148,7 +148,7 @@ func TestReconcile(t *testing.T) {
 	}
 	g.Expect(env.Patch(ctx, testCluster, patch)).To(Succeed())
 	// Sanity check that the clusterFIlter does include the cluster now
-	g.Expect(cc.clusterFilter(testCluster)).To((BeTrue()))
+	g.Expect(cc.clusterFilter(testCluster)).To(BeTrue())
 
 	// Reconcile, kubeconfig Secret doesn't exist
 	// => accessor.Connect will fail so we expect a retry with ConnectionCreationRetryInterval.

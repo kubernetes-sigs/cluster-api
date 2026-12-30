@@ -149,7 +149,7 @@ func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, opt
 				predicates.ClusterControlPlaneInitialized(mgr.GetScheme(), predicateLog),
 				predicates.ClusterPausedTransitions(mgr.GetScheme(), predicateLog),
 			),
-			// TODO: should this wait for Cluster.Status.InfrastructureReady similar to Infra Machine resources?
+			// TODO: should this wait for Cluster.Status.Initialization.InfrastructureProvisioned similar to Infra Machine resources?
 		).Build(ctx, r)
 	if err != nil {
 		return pkgerrors.Wrap(err, "failed setting up with a controller manager")

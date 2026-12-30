@@ -604,7 +604,7 @@ func TestNodeLabelSync(t *testing.T) {
 		g.Expect(env.Create(ctx, cluster)).To(Succeed())
 		defaultKubeconfigSecret := kubeconfig.GenerateSecret(cluster, kubeconfig.FromEnvTestConfig(env.Config, cluster))
 		g.Expect(env.CreateAndWait(ctx, defaultKubeconfigSecret)).To(Succeed())
-		// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+		// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 		patch := client.MergeFrom(cluster.DeepCopy())
 		cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 		g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())

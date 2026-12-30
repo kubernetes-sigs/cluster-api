@@ -2225,7 +2225,7 @@ func TestKubeadmConfigReconciler_Reconcile_AlwaysCheckCAVerificationUnlessReques
 }
 
 // If a cluster object changes then all associated KubeadmConfigs should be re-reconciled.
-// This allows us to not requeue a kubeadm config while we wait for InfrastructureReady.
+// This allows us to not requeue a kubeadm config while we wait for Cluster status.initialization.infrastructureProvisioned.
 func TestKubeadmConfigReconciler_ClusterToKubeadmConfigs(t *testing.T) {
 	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.MachinePool, true)
 	g := NewWithT(t)

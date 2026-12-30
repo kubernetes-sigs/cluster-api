@@ -582,7 +582,7 @@ func TestSetInfrastructureReadyCondition(t *testing.T) {
 			},
 		},
 		{
-			name:                   "Use status.InfrastructureReady flag as a fallback Ready condition from infra cluster is missing",
+			name:                   "Use status.initialization.infrastructureProvisioned flag as a fallback Ready condition from infra cluster is missing",
 			cluster:                fakeCluster("c", infrastructureRef{Kind: "FakeInfraCluster"}),
 			infraCluster:           fakeInfraCluster("i1", provisioned(false)),
 			infraClusterIsNotFound: false,
@@ -594,7 +594,7 @@ func TestSetInfrastructureReadyCondition(t *testing.T) {
 			},
 		},
 		{
-			name:                   "Use status.InfrastructureReady flag as a fallback Ready condition from infra cluster is missing (ready true)",
+			name:                   "Use status.initialization.infrastructureProvisioned flag as a fallback Ready condition from infra cluster is missing (ready true)",
 			cluster:                fakeCluster("c", infrastructureRef{Kind: "FakeInfraCluster"}, infrastructureProvisioned(true)),
 			infraCluster:           fakeInfraCluster("i1", provisioned(true)),
 			infraClusterIsNotFound: false,

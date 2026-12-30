@@ -134,7 +134,7 @@ func TestGetWorkloadCluster(t *testing.T) {
 		g.Expect(env.CleanupAndWait(ctx, do)).To(Succeed())
 	}(cluster)
 
-	// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+	// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 	patch := client.MergeFrom(cluster.DeepCopy())
 	cluster.Status.Initialization.InfrastructureProvisioned = new(true)
 	g.Expect(env.Status().Patch(ctx, cluster, patch)).To(Succeed())

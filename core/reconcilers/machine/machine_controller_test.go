@@ -129,7 +129,7 @@ func TestWatches(t *testing.T) {
 
 	g.Expect(env.Create(ctx, testCluster)).To(Succeed())
 	g.Expect(env.CreateKubeconfigSecret(ctx, testCluster)).To(Succeed())
-	// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+	// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 	testClusterOriginal := client.MergeFrom(testCluster.DeepCopy())
 	testCluster.Status.Initialization.InfrastructureProvisioned = new(true)
 	g.Expect(env.Status().Patch(ctx, testCluster, testClusterOriginal)).To(Succeed())
@@ -446,7 +446,7 @@ func TestMachine_Reconcile(t *testing.T) {
 
 	g.Expect(env.Create(ctx, testCluster)).To(Succeed())
 	g.Expect(env.CreateKubeconfigSecret(ctx, testCluster)).To(Succeed())
-	// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+	// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 	testClusterOriginal := client.MergeFrom(testCluster.DeepCopy())
 	testCluster.Status.Initialization.InfrastructureProvisioned = new(true)
 	g.Expect(env.Status().Patch(ctx, testCluster, testClusterOriginal)).To(Succeed())
@@ -3227,7 +3227,7 @@ func TestNodeToMachine(t *testing.T) {
 
 	g.Expect(env.Create(ctx, testCluster)).To(Succeed())
 	g.Expect(env.CreateKubeconfigSecret(ctx, testCluster)).To(Succeed())
-	// Set InfrastructureReady to true so ClusterCache creates the clusterAccessor.
+	// Set status.initialization.infrastructureProvisioned to true so ClusterCache creates the clusterAccessor.
 	testClusterOriginal := client.MergeFrom(testCluster.DeepCopy())
 	testCluster.Status.Initialization.InfrastructureProvisioned = new(true)
 	g.Expect(env.Status().Patch(ctx, testCluster, testClusterOriginal)).To(Succeed())

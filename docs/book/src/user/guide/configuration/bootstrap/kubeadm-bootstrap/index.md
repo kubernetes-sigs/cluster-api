@@ -132,7 +132,7 @@ metadata:
 CABPK supports multiple control plane machines initing at the same time.
 The generation of cloud-init scripts of different machines is orchestrated in order to ensure a cluster
 bootstrap process that will be compliant with the correct Kubeadm init/join sequence. More in detail:
-1. cloud-config-data generation starts only after `Cluster.Status.InfrastructureReady` flag is set to `true`.
+1. cloud-config-data generation starts only after `Cluster.Status.Initialization.InfrastructureProvisioned` flag is set to `true`.
 2. at this stage, cloud-config-data will be generated for the first control plane machine only, keeping
 on hold additional control plane machines existing in the cluster, if any (kubeadm init).
 3. after the `ControlPlaneInitialized` conditions on the cluster object is set to true,

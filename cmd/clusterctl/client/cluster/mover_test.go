@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	addonsv1 "sigs.k8s.io/cluster-api/api/addons/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
@@ -2419,6 +2420,115 @@ func Test_deleteSourceObject(t *testing.T) {
 			g.Expect(err).ToNot(HaveOccurred())
 
 			tt.want(g, fromClient)
+		})
+	}
+}
+
+func Test_deleteSourceObject_preservesAnnotations(t *testing.T) {
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		finalizers  []string
+		want        map[string]string
+	}{
+		{
+			name:        "adds the delete-for-move annotation when the object has no annotations",
+			annotations: nil,
+			want: map[string]string{
+				clusterctlv1.DeleteForMoveAnnotation: "",
+			},
+		},
+		{
+			name: "adds the delete-for-move annotation and preserves existing annotations",
+			annotations: map[string]string{
+				"foo": "bar",
+				"serviceoperator.azure.com/reconcile-policy": "skip",
+			},
+			want: map[string]string{
+				"foo": "bar",
+				"serviceoperator.azure.com/reconcile-policy": "skip",
+				clusterctlv1.DeleteForMoveAnnotation:         "",
+			},
+		},
+		{
+			name: "is idempotent when the delete-for-move annotation is already set",
+			annotations: map[string]string{
+				"foo":                                "bar",
+				clusterctlv1.DeleteForMoveAnnotation: "",
+			},
+			want: map[string]string{
+				"foo":                                "bar",
+				clusterctlv1.DeleteForMoveAnnotation: "",
+			},
+		},
+		{
+			name: "preserves existing annotations when the object has finalizers",
+			annotations: map[string]string{
+				"foo": "bar",
+			},
+			finalizers: []string{"example.com/finalizer"},
+			want: map[string]string{
+				"foo":                                "bar",
+				clusterctlv1.DeleteForMoveAnnotation: "",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			ctx := context.Background()
+			key := client.ObjectKey{Namespace: "ns1", Name: "foo"}
+
+			// Record the annotations of the stored object at the moment deleteSourceObject deletes it: this is what
+			// controllers watching the source object see while they handle the deletion.
+			var gotAnnotations map[string]string
+			var gotFinalizers []string
+			deleteCalled := false
+			fromProxy := test.NewFakeProxy().WithObjs(
+				&clusterv1.Cluster{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        key.Name,
+						Namespace:   key.Namespace,
+						Annotations: tt.annotations,
+						Finalizers:  tt.finalizers,
+					},
+				},
+			).WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					deleteCalled = true
+					stored := &clusterv1.Cluster{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(obj), stored); err != nil {
+						return err
+					}
+					gotAnnotations = stored.GetAnnotations()
+					gotFinalizers = stored.GetFinalizers()
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+
+			mover := objectMover{
+				fromProxy: fromProxy,
+			}
+			node := &node{
+				identity: corev1.ObjectReference{
+					Kind:       "Cluster",
+					Namespace:  key.Namespace,
+					Name:       key.Name,
+					APIVersion: clusterv1.GroupVersion.String(),
+				},
+			}
+
+			g.Expect(mover.deleteSourceObject(ctx, node)).To(Succeed())
+
+			g.Expect(deleteCalled).To(BeTrue())
+			g.Expect(gotAnnotations).To(Equal(tt.want))
+			g.Expect(gotFinalizers).To(Equal(tt.finalizers))
+
+			c, err := fromProxy.NewClient(ctx)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &clusterv1.Cluster{}))).To(BeTrue())
 		})
 	}
 }

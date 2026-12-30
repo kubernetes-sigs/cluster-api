@@ -477,7 +477,7 @@ func createPatchGenerator(runtimeClient runtimeclient.Client, patch *clusterv1.C
 	// Return an externalPatchGenerator if there is an external configuration in the patch.
 	if patch.External != nil && patch.External.GeneratePatchesExtension != "" {
 		if !features.Gates.Enabled(features.RuntimeSDK) {
-			return nil, pkgerrors.Errorf("can not use external patch %q if RuntimeSDK feature flag is disabled", patch.Name)
+			return nil, pkgerrors.Errorf("can not use external patch %q if RuntimeSDK feature gate is disabled", patch.Name)
 		}
 		if runtimeClient == nil {
 			return nil, pkgerrors.Errorf("failed to create patch generator for patch %q: runtimeClient is not set up", patch.Name)

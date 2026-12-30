@@ -46,7 +46,7 @@ func NewGenerator(runtimeClient runtimeclient.Client, patch *clusterv1.ClusterCl
 
 func (e externalPatchGenerator) Generate(ctx context.Context, forObject client.Object, req *runtimehooksv1.GeneratePatchesRequest) (*runtimehooksv1.GeneratePatchesResponse, error) {
 	if !features.Gates.Enabled(features.RuntimeSDK) {
-		return nil, pkgerrors.Errorf("can not use external patch %q if RuntimeSDK feature flag is disabled", e.patch.External.GeneratePatchesExtension)
+		return nil, pkgerrors.Errorf("can not use external patch %q if RuntimeSDK feature gate is disabled", e.patch.External.GeneratePatchesExtension)
 	}
 
 	// Set the settings defined in external patch definition on the request object.

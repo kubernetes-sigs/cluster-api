@@ -207,6 +207,8 @@ standard guide for adding a new field to an existing API version.
       the pin is later raised (see [Workflow](#workflow));
     - allowable version skew between the control plane and the MD/MP version, validated against
       both the persisted value and the new value in the request;
+    - the `defer-upgrade` and `hold-upgrade-sequence` annotations cannot be set on any MD/MP topology of a Cluster if
+      any MD/MP has a version;
     - an MD/MP can only return to cluster-managed versioning when its version already matches
       `Cluster.spec.topology.version`;
     - an MD/MP version can only be set/changed while the cluster is otherwise stable (not

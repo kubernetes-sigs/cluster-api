@@ -98,13 +98,13 @@ func (webhook *ClusterClass) validate(ctx context.Context, oldClusterClass, newC
 	if !features.Gates.Enabled(features.ClusterTopology) {
 		return field.Forbidden(
 			field.NewPath("spec"),
-			"can be set only if the ClusterTopology feature flag is enabled",
+			"can only be set if the ClusterTopology feature gate is enabled",
 		)
 	}
 	if !features.Gates.Enabled(features.ClusterClassInlineTemplates) && anyInlineTemplateIsSet(newClusterClass) {
 		return field.Forbidden(
 			field.NewPath("spec"),
-			"inline templates can only be set if the ClusterClassInlineTemplates feature flag is enabled",
+			"inline templates can only be set if the ClusterClassInlineTemplates feature gate is enabled",
 		)
 	}
 
@@ -274,7 +274,7 @@ func (webhook *ClusterClass) validateKubernetesVersionsOfClusters(clusters []clu
 
 		// Same for the versions used by MachineDeployments/MachinePools. Without this a version
 		// could be removed here, and from then on every update to that Cluster would be rejected
-		// by ValidateClusterForClusterClass.
+		// by the Cluster webhook (VER-2).
 		for _, md := range c.Spec.Topology.Workers.MachineDeployments {
 			if md.Version != "" && !kubernetesVersions.Has(md.Version) {
 				allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "kubernetesVersions"),
@@ -575,7 +575,7 @@ func validateTaints(clusterClass *clusterv1.ClusterClass) field.ErrorList {
 func validateAutoscalerAnnotationsForClusterClass(clusters []clusterv1.Cluster, newClusterClass *clusterv1.ClusterClass) field.ErrorList {
 	var allErrs field.ErrorList //nolint:prealloc // Not all paths append
 	for _, c := range clusters {
-		allErrs = append(allErrs, validateAutoscalerAnnotationsForCluster(&c, newClusterClass)...)
+		allErrs = append(allErrs, validateClusterTopologyAutoscaler(&c, newClusterClass, field.NewPath("spec", "topology"))...)
 	}
 	return allErrs
 }

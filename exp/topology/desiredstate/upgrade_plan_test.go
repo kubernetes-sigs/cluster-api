@@ -1266,7 +1266,7 @@ func TestGetUpgradePlanFromExtension_Errors(t *testing.T) {
 			desiredVersion:             "v1.33.0",
 			currentControlPlaneVersion: "v1.31.0",
 			currentMinWorkersVersion:   "v1.31.0",
-			wantErrMessage:             "can not use GenerateUpgradePlan extension \"test-extension\" if RuntimeSDK feature flag is disabled",
+			wantErrMessage:             "can not use GenerateUpgradePlan extension \"test-extension\" if RuntimeSDK feature gate is disabled",
 		},
 		{
 			name:                       "fails when extension call returns error",

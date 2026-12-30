@@ -32,7 +32,7 @@ func ValidateMachineTaints(taints []clusterv1.MachineTaint, taintsPath *field.Pa
 
 	if !features.Gates.Enabled(features.MachineTaintPropagation) {
 		if len(taints) > 0 {
-			allErrs = append(allErrs, field.Forbidden(taintsPath, "taints are not allowed to be set when the feature gate MachineTaintPropagation is disabled"))
+			allErrs = append(allErrs, field.Forbidden(taintsPath, "can only be set if the MachineTaintPropagation feature gate is enabled"))
 		}
 	}
 

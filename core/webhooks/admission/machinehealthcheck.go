@@ -149,7 +149,7 @@ func validateMachineHealthCheckNodeStartupTimeoutSeconds(fldPath *field.Path, no
 		*nodeStartupTimeoutSeconds < minNodeStartupTimeoutSeconds {
 		allErrs = append(
 			allErrs,
-			field.Invalid(fldPath.Child("checks", "nodeStartupTimeoutSeconds"), *nodeStartupTimeoutSeconds, "must be at least 30s"),
+			field.Invalid(fldPath.Child("checks", "nodeStartupTimeoutSeconds"), *nodeStartupTimeoutSeconds, "must be at least 30"),
 		)
 	}
 	return allErrs

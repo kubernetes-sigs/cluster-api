@@ -50,6 +50,8 @@ type Cache interface {
 	Patch(resourceGroup string, obj client.Object, patch client.Patch) error
 
 	GetBookmarkResourceVersion(resourceGroup string) (string, error)
+	// GetCreationResourceVersion returns the resourceVersion the object had when it has been created.
+	GetCreationResourceVersion(resourceGroup string, gvk schema.GroupVersionKind, key types.NamespacedName) (uint64, error)
 
 	GetInformer(ctx context.Context, obj client.Object) (Informer, error)
 	GetInformerForKind(ctx context.Context, gvk schema.GroupVersionKind) (Informer, error)
@@ -89,11 +91,18 @@ type cache struct {
 }
 
 type resourceGroupTracker struct {
-	lock    sync.RWMutex
+	lock sync.RWMutex
+	// objects tracks the objects of the resource group.
+	// Note: Objects are keyed by GVK and name, not by Go type, so a typed write and an unstructured write
+	// to the same object replace each other. The tracked object has the form of the last write, and Get converts it
+	// to the form requested by the caller.
 	objects map[schema.GroupVersionKind]map[types.NamespacedName]client.Object
 	// ownedObjects tracks ownership. Key is the owner, values are the owned objects.
 	ownedObjects        map[ownReference]map[ownReference]struct{}
 	lastResourceVersion uint64
+	// creationResourceVersions tracks the resourceVersion of the objects when they have been created.
+	// Note: A watch uses it to tell objects created after a resourceVersion from the ones that only changed after it.
+	creationResourceVersions map[ownReference]uint64
 }
 
 type ownReference struct {
@@ -161,6 +170,8 @@ func (c *cache) AddResourceGroup(name string) {
 		objects:             map[schema.GroupVersionKind]map[types.NamespacedName]client.Object{},
 		ownedObjects:        map[ownReference]map[ownReference]struct{}{},
 		lastResourceVersion: 0,
+
+		creationResourceVersions: map[ownReference]uint64{},
 	}
 }
 

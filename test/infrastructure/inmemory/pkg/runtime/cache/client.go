@@ -103,6 +103,26 @@ func (c *cache) GetBookmarkResourceVersion(resourceGroup string) (string, error)
 	return fmt.Sprintf("%d", tracker.lastResourceVersion), nil
 }
 
+func (c *cache) GetCreationResourceVersion(resourceGroup string, gvk schema.GroupVersionKind, key types.NamespacedName) (uint64, error) {
+	if resourceGroup == "" {
+		return 0, apierrors.NewBadRequest("resourceGroup must not be empty")
+	}
+
+	tracker := c.resourceGroupTracker(resourceGroup)
+	if tracker == nil {
+		return 0, apierrors.NewBadRequest(fmt.Sprintf("resourceGroup %s does not exist", resourceGroup))
+	}
+
+	tracker.lock.RLock()
+	defer tracker.lock.RUnlock()
+
+	resourceVersion, ok := tracker.creationResourceVersions[ownReference{gvk: gvk, key: key}]
+	if !ok {
+		return 0, apierrors.NewNotFound(unsafeGuessGroupVersionResource(gvk).GroupResource(), key.String())
+	}
+	return resourceVersion, nil
+}
+
 func (c *cache) List(resourceGroup string, list client.ObjectList, opts ...client.ListOption) error {
 	if resourceGroup == "" {
 		return apierrors.NewBadRequest("resourceGroup must not be empty")
@@ -268,6 +288,7 @@ func (c *cache) store(resourceGroup string, obj client.Object, replaceExisting b
 	c.beforeCreate(resourceGroup, obj, &tracker.lastResourceVersion)
 
 	tracker.objects[objGVK][objKey] = obj.DeepCopyObject().(client.Object)
+	tracker.creationResourceVersions[objRef] = tracker.lastResourceVersion
 	updateTrackerOwnerReferences(tracker, nil, obj, objRef)
 	c.afterCreate(resourceGroup, obj)
 	return nil
@@ -470,6 +491,7 @@ func (c *cache) doTryDeleteLocked(resourceGroup string, tracker *resourceGroupTr
 	// Note: we don't call informDelete here because we couldn't reconcile it
 	// because the object is already gone from the tracker.
 	delete(objects, objKey)
+	delete(tracker.creationResourceVersions, ownReference{gvk: objGVK, key: objKey})
 	c.afterDelete(resourceGroup, obj)
 	return true, nil
 }

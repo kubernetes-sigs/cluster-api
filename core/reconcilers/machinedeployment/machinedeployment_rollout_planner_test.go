@@ -614,6 +614,9 @@ func machineSetControllerMutatorCreateMachines(_ context.Context, ms *clusterv1.
 					},
 				},
 				Spec: *ms.Spec.Template.Spec.DeepCopy(),
+				Status: clusterv1.MachineStatus{
+					Conditions: []metav1.Condition{{Type: clusterv1.MachineAvailableCondition, Status: metav1.ConditionTrue}},
+				},
 			},
 		)
 		machinesAdded = append(machinesAdded, machineName)
@@ -828,7 +831,7 @@ func initCurrentRolloutScope(currentMachineNames []string, mdOptions ...machineD
 	currentMachines := []*clusterv1.Machine{}
 	for _, machineSetMachineName := range currentMachineNames {
 		totMachines++
-		currentMachines = append(currentMachines, createM(machineSetMachineName, ms.Name, ms.Spec.Template.Spec.FailureDomain))
+		currentMachines = append(currentMachines, createM(machineSetMachineName, ms.Name, ms.Spec.Template.Spec.FailureDomain, withAvailableCondition(metav1.ConditionTrue)))
 	}
 	current.machineSetMachines = map[string][]*clusterv1.Machine{}
 	current.machineSetMachines[ms.Name] = currentMachines
@@ -889,7 +892,7 @@ func computeDesiredRolloutScope(current *rolloutScope, desiredMachineNames []str
 	desiredMachines := []*clusterv1.Machine{}
 	for _, machineSetMachineName := range desiredMachineNames {
 		totMachines++
-		desiredMachines = append(desiredMachines, createM(machineSetMachineName, newMS.Name, newMS.Spec.Template.Spec.FailureDomain))
+		desiredMachines = append(desiredMachines, createM(machineSetMachineName, newMS.Name, newMS.Spec.Template.Spec.FailureDomain, withAvailableCondition(metav1.ConditionTrue)))
 	}
 	desired.machineSetMachines = map[string][]*clusterv1.Machine{}
 	desired.machineSetMachines[newMS.Name] = desiredMachines

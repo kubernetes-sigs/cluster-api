@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/cluster-api/internal/util/inplace"
 	"sigs.k8s.io/cluster-api/pkg/features"
 	"sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/conditions"
 )
 
 type oldMSRolloutDecision string
@@ -398,7 +399,13 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 	totalSpecReplicas := mdutil.GetReplicaCountForMachineSets(allMSs)
 
 	// Find the total number of available replicas.
-	totalAvailableReplicas := ptr.Deref(mdutil.GetAvailableReplicaCountForMachineSets(allMSs), 0)
+	// Note: MachineSet status and Machine conditions can be observed at different
+	// points in time, so use the conservative per-MachineSet count (see
+	// effectiveAvailableReplicas) instead of trusting status alone.
+	totalAvailableReplicas := int32(0)
+	for _, ms := range allMSs {
+		totalAvailableReplicas += p.effectiveAvailableReplicas(ms)
+	}
 
 	// Find the number of pending scale down from previous reconcile/from current reconcile.
 	// This is required because whenever the system is reducing the number of replicas, this operation could further impact availability e.g.
@@ -406,6 +413,8 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 	// 	 - e.g. MS controller is going to first delete replicas with deletion annotation; also MS controller has a slightly different notion of unavailable as of now.
 	// - in case of in-place rollout, in-place updates are always assumed as impacting availability (they can always fail).
 	totalPendingScaleDown := int32(0)
+	totalPendingAvailabilityAtRisk := int32(0)
+	machineListIncomplete := false
 	for _, ms := range allMSs {
 		scaleIntent := ptr.Deref(ms.Spec.Replicas, 0)
 		if v, ok := p.scaleIntents[ms.Name]; ok {
@@ -413,9 +422,24 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 		}
 
 		// NOTE: Count only pending scale down from the current status.replicas (so scale down of existing replicas).
-		if scaleIntent < ptr.Deref(ms.Status.Replicas, 0) {
-			totalPendingScaleDown += max(ptr.Deref(ms.Status.Replicas, 0)-scaleIntent, 0)
+		if scaleIntent < p.effectiveReplicas(ms) {
+			totalPendingScaleDown += max(p.effectiveReplicas(ms)-scaleIntent, 0)
 		}
+		atRisk, _ := p.pendingScaleDownAvailabilityAtRisk(ms)
+		totalPendingAvailabilityAtRisk += atRisk
+		if p.machineListIncomplete(ms) {
+			machineListIncomplete = true
+		}
+	}
+
+	// If the Machine list is incomplete for any MachineSet, the planner cannot
+	// prove that Machines already deleting are the unavailable ones, nor that
+	// Machines absent from the list are available. Keep the full pending scale
+	// down budget reserved instead of releasing it early; the budget is only
+	// released once the list accounts for every replica in status.replicas and
+	// the deleting Machines are positively known to be unavailable.
+	if machineListIncomplete {
+		totalPendingAvailabilityAtRisk = max(totalPendingAvailabilityAtRisk, totalPendingScaleDown)
 	}
 
 	// Consider if there are machine updating in-place where the operation was declared as not affecting availability.
@@ -437,14 +461,14 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 	// across MachineSets, because if there are unavailable machines on the new MachineSet it is necessary to slow down or stop rollout
 	// to prevent to transition all the Machines to a broken state.
 	// In order to do so, compute the number of unavailable machines on the new MachineSet and use it to reduce totalScaleDownCount.
-	newMSUnavailableMachineCount := max(ptr.Deref(p.newMS.Spec.Replicas, 0)-ptr.Deref(p.newMS.Status.AvailableReplicas, 0), 0)
+	newMSUnavailableMachineCount := max(ptr.Deref(p.newMS.Spec.Replicas, 0)-p.effectiveAvailableReplicas(p.newMS), 0)
 
 	// Compute the total number of replicas that can be scaled down.
 	// Exit immediately if there is no room for scaling down.
 	// NOTE: this is a quick preliminary check to verify if there is room for scaling down any of the oldMSs; further down the code
 	// will make additional checks to ensure scale down actually happens without breaching MaxUnavailable, and
 	// if necessary, it will reduce the extent of the scale down accordingly.
-	totalScaleDownCount := max(totalSpecReplicas-totalPendingScaleDown-totalInPlaceUpdatingNotAffectingAvailability-minAvailable-newMSUnavailableMachineCount, 0)
+	totalScaleDownCount := max(totalSpecReplicas-totalPendingAvailabilityAtRisk-totalInPlaceUpdatingNotAffectingAvailability-minAvailable-newMSUnavailableMachineCount, 0)
 	if totalScaleDownCount <= 0 {
 		// If there is no room for scaling down, but there are inPlaceUpdateCandidatesNotAffectingAvailability, and no scale down is in progress,
 		// scale down by one.
@@ -497,12 +521,12 @@ func (p *rolloutPlanner) reconcileOldMachineSetsRollingUpdate(ctx context.Contex
 	// In the example above, the scaleDownOldMSs should not scale down OldMS from 3->2 replicas.
 	// In other use cases, e.g. when scaling down an oldMS from 5->3 replicas, the scaleDownOldMSs should limit scale down extent
 	// only partially if this doesn't breach MaxUnavailable (e.g. scale down 5->4 instead of 5->3).
-	totalScaleDownCount, totalAvailableReplicas = p.scaleDownOldMSs(ctx, scaleDownCandidates, totalScaleDownCount, totalAvailableReplicas, minAvailable, true)
+	totalScaleDownCount, totalAvailableReplicas = p.scaleDownOldMSs(ctx, scaleDownCandidates, totalScaleDownCount, totalAvailableReplicas, totalPendingAvailabilityAtRisk, minAvailable, true)
 
 	// Then scale down old MS down to zero replicas / down to residual totalScaleDownCount.
 	// NOTE: Also in this case, we should continuously assess if reducing the number of replicase could further impact availability,
 	// and if necessary, limit scale down extent to ensure the operation respects MaxUnavailable limits.
-	_, _ = p.scaleDownOldMSs(ctx, scaleDownCandidates, totalScaleDownCount, totalAvailableReplicas, minAvailable, false)
+	_, _ = p.scaleDownOldMSs(ctx, scaleDownCandidates, totalScaleDownCount, totalAvailableReplicas, totalPendingAvailabilityAtRisk, minAvailable, false)
 
 	return nil
 }
@@ -590,8 +614,123 @@ func (p *rolloutPlanner) scaleDownExcessReplicas(ctx context.Context) {
 	}
 }
 
+// machineAvailability counts the Machines controlled by the MachineSet which are
+// known to the rollout planner. A Machine only counts as available when it
+// positively reports Available=true and is not updating in-place in a way which
+// affects availability; a missing or Unknown Available condition does not count
+// as available. This mirrors how the MachineSet controller computes
+// status.availableReplicas (conditions.IsTrue on MachineAvailableCondition).
+func (p *rolloutPlanner) machineAvailability(ms *clusterv1.MachineSet) (controlled, available, deleting, deletingAvailable int32) {
+	for _, m := range p.machines {
+		if !util.IsControlledBy(m, ms, clusterv1.GroupVersion.WithKind("MachineSet").GroupKind()) {
+			continue
+		}
+		controlled++
+		isAvailable := conditions.IsTrue(m, clusterv1.MachineAvailableCondition) && !inplace.IsUpdateInProgressAndAffectsAvailability(m)
+		if isAvailable {
+			available++
+		}
+		if !m.DeletionTimestamp.IsZero() {
+			deleting++
+			if isAvailable {
+				deletingAvailable++
+			}
+		}
+	}
+	return controlled, available, deleting, deletingAvailable
+}
+
+// machineListIncomplete reports whether the planner's Machine list does not
+// account for every replica counted in status.replicas. In that case the
+// health of the missing Machines is unknown: they must not be assumed
+// available, and pending deletions must not be assumed to target unavailable
+// Machines.
+func (p *rolloutPlanner) machineListIncomplete(ms *clusterv1.MachineSet) bool {
+	controlled, _, _, _ := p.machineAvailability(ms)
+	return controlled < ptr.Deref(ms.Status.Replicas, 0)
+}
+
+// effectiveAvailableReplicas returns a conservative count of available replicas
+// for the MachineSet.
+//
+// status.availableReplicas is an aggregate computed by the MachineSet controller
+// from Machine conditions, and the two can be observed at different points in
+// time: a Machine can already report Available=false (e.g. because it started
+// deleting) while the MachineSet status still counts it as available, and the
+// reverse can also happen. Neither source can be trusted on its own, so take
+// the lower of the two. Machines counted in status.replicas but not present in
+// the planner's Machine list are unknown and are not assumed available: an
+// incomplete list must never inflate availability. Only when the planner's
+// Machine list is entirely empty does it fall back to the aggregate (the
+// pre-existing behaviour), pending budget still reserved. If Machines of
+// other MachineSets are known but none of this one, availability counts as 0.
+func (p *rolloutPlanner) effectiveAvailableReplicas(ms *clusterv1.MachineSet) int32 {
+	controlled, available, _, _ := p.machineAvailability(ms)
+	if controlled == 0 && len(p.machines) == 0 {
+		return max(min(ptr.Deref(ms.Status.AvailableReplicas, 0), ptr.Deref(ms.Status.Replicas, 0)), 0)
+	}
+	return max(min(ptr.Deref(ms.Status.AvailableReplicas, 0), available), 0)
+}
+
+// possibleAvailableReplicas returns an upper bound of available replicas: every
+// Machine absent from the planner's list could be available, and Machines
+// positively reporting Available=true could be available even when the
+// aggregate status.availableReplicas is stale and lower. Worst-case checks
+// (how much availability a deletion could still remove) must use this bound,
+// while availability budgets must use effectiveAvailableReplicas.
+func (p *rolloutPlanner) possibleAvailableReplicas(ms *clusterv1.MachineSet) int32 {
+	controlled, available, _, _ := p.machineAvailability(ms)
+	notListed := max(ptr.Deref(ms.Status.Replicas, 0)-controlled, 0)
+	return max(min(available+notListed, p.effectiveReplicas(ms)), 0)
+}
+
+// effectiveReplicas returns a conservative count of existing replicas for the
+// MachineSet: the upper bound of status.replicas and the Machines controlled
+// by the MachineSet which are known to the rollout planner.
+//
+// status.replicas can be stale in the other direction than
+// status.availableReplicas: the MachineSet controller may not have observed a
+// Machine yet (or may have already dropped it from status) while the planner
+// already sees it in its Machine list, and SyncMachinesPlanner deletes based
+// on the actual Machine list, not on status.replicas. Pending deletions must
+// therefore never be under-estimated, so unlike availability (lower bound),
+// the replica count takes the higher of the two sources. An incomplete
+// Machine list can only raise the count when it positively shows more
+// Machines than status reports.
+func (p *rolloutPlanner) effectiveReplicas(ms *clusterv1.MachineSet) int32 {
+	controlled, _, _, _ := p.machineAvailability(ms)
+	return max(ptr.Deref(ms.Status.Replicas, 0), controlled)
+}
+
+// pendingScaleDownAvailabilityAtRisk returns how many currently available replicas
+// could still be lost to scale down which has already been requested for the
+// MachineSet, plus how many Machines with a deletionTimestamp are still counted
+// as available.
+//
+// A requested scale down (status.replicas > scale intent) is not, by itself,
+// proof that the Machines to be deleted have been chosen: until the MachineSet
+// controller sets a deletionTimestamp, it may still delete an available Machine
+// (e.g. when the unavailable replica is a broken Machine, not the deletion
+// target). Those not-yet-deleting replicas therefore remain at risk.
+// Machines which are already deleting and are not available cannot reduce
+// availability a second time, so they are not counted again; deleting Machines
+// still reporting Available (stale condition) remain at risk.
+func (p *rolloutPlanner) pendingScaleDownAvailabilityAtRisk(ms *clusterv1.MachineSet) (int32, int32) {
+	scaleIntent := ptr.Deref(ms.Spec.Replicas, 0)
+	if v, ok := p.scaleIntents[ms.Name]; ok {
+		scaleIntent = min(scaleIntent, v)
+	}
+	pendingScaleDown := max(p.effectiveReplicas(ms)-scaleIntent, 0)
+
+	_, _, deleting, deletingAvailable := p.machineAvailability(ms)
+
+	notYetDeleting := max(pendingScaleDown-deleting, 0)
+	atRisk := min(p.possibleAvailableReplicas(ms), notYetDeleting+deletingAvailable)
+	return atRisk, deletingAvailable
+}
+
 // scaleDownOldMSs sets the scale down intent for the given oldMSs, in order, up to totalScaleDownCount replicas.
-func (p *rolloutPlanner) scaleDownOldMSs(ctx context.Context, oldMSs []*clusterv1.MachineSet, totalScaleDownCount, totalAvailableReplicas, minAvailable int32, scaleDownOnlyUnavailableReplicas bool) (int32, int32) {
+func (p *rolloutPlanner) scaleDownOldMSs(ctx context.Context, oldMSs []*clusterv1.MachineSet, totalScaleDownCount, totalAvailableReplicas, pendingAvailabilityAtRisk, minAvailable int32, scaleDownOnlyUnavailableReplicas bool) (int32, int32) {
 	log := ctrl.LoggerFrom(ctx)
 
 	for _, oldMS := range oldMSs {
@@ -616,7 +755,9 @@ func (p *rolloutPlanner) scaleDownOldMSs(ctx context.Context, oldMSs []*clusterv
 		// if necessary, it will reduce the extent of the scale down accordingly.
 		maxScaleDown := replicas
 		if scaleDownOnlyUnavailableReplicas {
-			maxScaleDown = max(replicas-ptr.Deref(oldMS.Status.AvailableReplicas, 0), 0)
+			// Only replicas which are proven unavailable can be scaled down in
+			// this pass: unknown Machines might be available.
+			maxScaleDown = max(replicas-p.possibleAvailableReplicas(oldMS), 0)
 		}
 		scaleDown := min(maxScaleDown, totalScaleDownCount)
 		if scaleDown == 0 {
@@ -628,26 +769,45 @@ func (p *rolloutPlanner) scaleDownOldMSs(ctx context.Context, oldMSs []*clusterv
 		// this operation as impacting availability because there are no guarantees that the MS controller is going to
 		// delete unavailable replicas first; if the projected state breaches minAvailability, reduce the scale down extend accordingly.
 
-		// If there are no available replicas on this MS, scale down won't impact totalAvailableReplicas at all.
-		if ptr.Deref(oldMS.Status.AvailableReplicas, 0) > 0 {
+		// If no replica on this MS could possibly be available, scale down won't
+		// impact totalAvailableReplicas at all. Unknown Machines might be
+		// available, so this must use the upper bound, not the conservative count.
+		if p.possibleAvailableReplicas(oldMS) > 0 {
 			// If instead there are AvailableReplicas on this MS:
 			// compute the new spec.replicas assuming we are going to use the entire scale down extent.
 			newSpecReplicas := max(replicas-scaleDown, 0)
 
-			// compute how many existing replicas the operation is going to delete:
+			// compute how many additional existing replicas the operation is going to delete,
+			// excluding replicas already pending deletion from a previous scale down:
 			// e.g. if MS is scaling down spec.replicas from 5 to 3, but status.replicas is 4, it is scaling down 1 existing replica.
 			// e.g. if MS is scaling down spec.replicas from 5 to 3, but status.replicas is 6, it is scaling down 3 existing replicas.
-			existingReplicasToBeDeleted := max(ptr.Deref(oldMS.Status.Replicas, 0)-newSpecReplicas, 0)
+			alreadyPendingScaleDown := max(p.effectiveReplicas(oldMS)-replicas, 0)
+			existingReplicasToBeDeleted := max(p.effectiveReplicas(oldMS)-newSpecReplicas-alreadyPendingScaleDown, 0)
 
 			// If we are deleting at least one existing replicas
 			if existingReplicasToBeDeleted > 0 {
+				// Worst case, the deletions remove available Machines first. Machines
+				// already deleting cannot be deleted again, and deletions beyond the
+				// possibly-available count are proven to remove unavailable Machines.
+				_, deletingAvailable := p.pendingScaleDownAvailabilityAtRisk(oldMS)
+				worstCaseAvailabilityLoss := min(max(p.possibleAvailableReplicas(oldMS)-deletingAvailable, 0), existingReplicasToBeDeleted)
 				// Check if we are scaling down more existing replica than what is allowed by MaxUnavailability.
-				if totalAvailableReplicas-minAvailable < existingReplicasToBeDeleted {
+				// Availability which could still be lost to previously requested scale down
+				// (pendingAvailabilityAtRisk) is reserved and cannot be spent again.
+				if totalAvailableReplicas-pendingAvailabilityAtRisk-minAvailable < worstCaseAvailabilityLoss {
 					// If we are scaling down more existing replica than what is allowed by MaxUnavailability, then
 					// rollout planner must revisit the scale down extent.
 
-					// Determine how many replicas can be deleted overall without further impacting availability.
-					maxExistingReplicasThatCanBeDeleted := max(totalAvailableReplicas-minAvailable, 0)
+					// Determine how many replicas can be deleted without breaching
+					// minAvailability. Proven-unavailable Machines cannot be credited
+					// here: there is no guarantee the MachineSet controller deletes
+					// them before available Machines, so every additional deletion
+					// must be assumed to remove an available Machine first. The
+					// number of deletions is therefore capped at the remaining
+					// availability buffer (this branch is only reached when the
+					// buffer is smaller than the worst-case availability loss, which
+					// is itself capped at the possibly-available count).
+					maxExistingReplicasThatCanBeDeleted := max(totalAvailableReplicas-pendingAvailabilityAtRisk-minAvailable, 0)
 
 					// Compute the revisited new spec.replicas:
 					// e.g. MS spec.replicas 20, scale down 8, newSpecReplicas 12 (20-8), status.replicas 15 -> existingReplicasToBeDeleted 3 (15-12)
@@ -655,18 +815,20 @@ func (p *rolloutPlanner) scaleDownOldMSs(ctx context.Context, oldMSs []*clusterv
 					// e.g. MS spec.replicas 16, scale down 3, newSpecReplicas 13 (16-3), status.replicas 21 -> existingReplicasToBeDeleted 8 (21-13)
 					//   assuming that maxExistingReplicasThatCanBeDeleted is 7, newSpecReplicasRevisited should be 21-7 = 14
 					// NOTE: there is a safeguard preventing to go above the initial replicas number (this is scale down oldMS).
-					newSpecReplicasRevisited := min(ptr.Deref(oldMS.Status.Replicas, 0)-maxExistingReplicasThatCanBeDeleted, replicas)
+					newSpecReplicasRevisited := max(min(replicas, p.effectiveReplicas(oldMS))-maxExistingReplicasThatCanBeDeleted, 0)
 
 					// Re-compute the scale down extent by using newSpecReplicasRevisited.
 					scaleDown = max(replicas-newSpecReplicasRevisited, 0)
 
-					// Re-compute how many existing replicas the operation is going to delete by using newSpecReplicasRevisited.
-					existingReplicasToBeDeleted = max(ptr.Deref(oldMS.Status.Replicas, 0)-newSpecReplicasRevisited, 0)
+					// Re-compute how many additional existing replicas the operation is going to delete by using newSpecReplicasRevisited.
+					existingReplicasToBeDeleted = max(p.effectiveReplicas(oldMS)-newSpecReplicasRevisited-alreadyPendingScaleDown, 0)
 				}
 
 				// keep track that we are deleting existing replicas by assuming that this operation
 				// will reduce totalAvailableReplicas (worst scenario, deletion of available machines happen first).
-				totalAvailableReplicas -= min(ptr.Deref(oldMS.Status.AvailableReplicas, 0), existingReplicasToBeDeleted)
+				// Machines already deleting cannot be deleted again, so cap at the
+				// available replicas which are not already deleting.
+				totalAvailableReplicas -= min(max(p.effectiveAvailableReplicas(oldMS)-deletingAvailable, 0), existingReplicasToBeDeleted)
 			}
 		}
 

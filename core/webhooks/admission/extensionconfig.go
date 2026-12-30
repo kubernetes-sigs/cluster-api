@@ -84,7 +84,7 @@ func (webhook *ExtensionConfig) validate(_ context.Context, _, newExtensionConfi
 	if !features.Gates.Enabled(features.RuntimeSDK) {
 		return nil, field.Forbidden(
 			field.NewPath("spec"),
-			"can be set only if the RuntimeSDK feature flag is enabled",
+			"can only be set if the RuntimeSDK feature gate is enabled",
 		)
 	}
 

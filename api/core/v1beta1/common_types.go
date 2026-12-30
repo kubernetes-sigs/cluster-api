@@ -66,7 +66,9 @@ const (
 	ClusterTopologyUnsafeUpdateClassNameAnnotation = "unsafe.topology.cluster.x-k8s.io/disable-update-class-name-check"
 
 	// ClusterTopologyUnsafeUpdateVersionAnnotation can be used to disable the webhook checks on
-	// update that disallows updating the .topology.spec.version on certain conditions.
+	// update that disallow changing .spec.topology.version and the version of MachineDeployments/MachinePools
+	// (.spec.topology.workers.machineDeployments[].version and .spec.topology.workers.machinePools[].version)
+	// on certain conditions, e.g. a downgrade, skipping minor versions, or a version outside the version skew policy.
 	ClusterTopologyUnsafeUpdateVersionAnnotation = "unsafe.topology.cluster.x-k8s.io/disable-update-version-check"
 
 	// ProviderNameLabel is the label set on components in the provider manifest.

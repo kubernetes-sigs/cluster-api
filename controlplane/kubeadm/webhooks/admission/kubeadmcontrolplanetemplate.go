@@ -59,7 +59,7 @@ func (webhook *KubeadmControlPlaneTemplate) ValidateCreate(_ context.Context, k 
 	if !features.Gates.Enabled(features.ClusterTopology) {
 		return nil, field.Forbidden(
 			field.NewPath("spec"),
-			"can be set only if the ClusterTopology feature flag is enabled",
+			"can only be set if the ClusterTopology feature gate is enabled",
 		)
 	}
 

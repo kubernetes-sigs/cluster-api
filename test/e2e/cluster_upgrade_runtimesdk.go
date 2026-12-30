@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	runtimehooksv1 "sigs.k8s.io/cluster-api/api/runtime/hooks/v1alpha1"
 	runtimev1 "sigs.k8s.io/cluster-api/api/runtime/v1beta2"
 	"sigs.k8s.io/cluster-api/controllers/external"
 	"sigs.k8s.io/cluster-api/exp/topology/desiredstate"
@@ -451,6 +452,7 @@ func ClusterUpgradeWithRuntimeSDKSpec(ctx context.Context, inputGetter func() Cl
 			clusterResources.Cluster,
 			input.ExtensionConfigName,
 			toVersion, // toVersion of the upgrade.
+			clusterResources.ClusterClass.Spec.KubernetesVersions,
 			input.SkipHooksConsistentlyBlockCheck,
 		)
 
@@ -1020,28 +1022,59 @@ func afterWorkersUpgradeTestHandler(ctx context.Context, c client.Client, cluste
 
 // afterAfterClusterUpgradeTestHandler calls runtimeHookTestHandler with a blocking function which returns false
 // if it is possible to upgrade to the next K8s version.
-func afterAfterClusterUpgradeTestHandler(ctx context.Context, c client.Client, cluster *clusterv1.Cluster, extensionConfigName string, topologyVersion string, skipHooksConsistentlyBlockCheck bool) {
+func afterAfterClusterUpgradeTestHandler(ctx context.Context, c client.Client, cluster *clusterv1.Cluster, extensionConfigName string, topologyVersion string, clusterClassKubernetesVersions []string, skipHooksConsistentlyBlockCheck bool) {
 	hookName := "AfterClusterUpgrade"
 
-	v, err := semver.ParseTolerant(topologyVersion)
-	Expect(err).ToNot(HaveOccurred())
+	nextVersion, nextVersionAcceptedByClusterClass := nextUpgradeVersion(topologyVersion, clusterClassKubernetesVersions)
 
 	nextUpgradeCluster := cluster.DeepCopy()
-	v.Minor++
-	nextUpgradeCluster.Spec.Topology.Version = fmt.Sprintf("v%s", v.String())
+	nextUpgradeCluster.Spec.Topology.Version = nextVersion
 
 	isBlockingUpgrade := func() bool {
-		if err := c.Patch(ctx, nextUpgradeCluster, client.MergeFrom(cluster), client.DryRunAll); err != nil {
-			if apierrors.IsInvalid(err) && strings.Contains(err.Error(), fmt.Sprintf("%q hook is still blocking", hookName)) {
-				return true
-			}
+		err := c.Patch(ctx, nextUpgradeCluster, client.MergeFrom(cluster), client.DryRunAll)
+		if !apierrors.IsInvalid(err) {
+			return false
 		}
-		return false
+
+		if nextVersionAcceptedByClusterClass {
+			return strings.Contains(err.Error(), fmt.Sprintf("%q hook is still blocking", hookName))
+		}
+
+		// Note: Intentionally, if the ClusterClass defines kubernetesVersions and none is newer than the current version,
+		// no upgrade can be valid. The Cluster webhook then rejects the version before it checks the hook, so the error
+		// can't tell why the upgrade is rejected. Check instead that the hook is still pending, which is what makes
+		// the Cluster webhook block upgrades.
+		currentCluster := framework.GetClusterByName(ctx, framework.GetClusterByNameInput{
+			Name: cluster.Name, Namespace: cluster.Namespace, Getter: c})
+		return hooks.IsPending(runtimehooksv1.AfterClusterUpgrade, currentCluster)
 	}
 
 	runtimeHookTestHandler(ctx, c, cluster, extensionConfigName, hookName, []string{topologyVersion}, isBlockingUpgrade, nil, skipHooksConsistentlyBlockCheck)
 
 	Byf("AfterClusterUpgrade to %s unblocked", topologyVersion)
+}
+
+// nextUpgradeVersion returns the version used to check that a new upgrade is blocked, and whether the ClusterClass
+// accepts it.
+// Note: Without kubernetesVersions in the ClusterClass, the Cluster webhook accepts the next minor. With them, the
+// version of the Cluster must be one of them, so the lowest one greater than the current version is used. If there is
+// none, the next minor is returned, but it is not accepted by the ClusterClass.
+func nextUpgradeVersion(currentVersion string, kubernetesVersions []string) (string, bool) {
+	current := semver.MustParse(strings.TrimPrefix(currentVersion, "v"))
+
+	var next *semver.Version
+	for _, kubernetesVersion := range kubernetesVersions {
+		parsed := semver.MustParse(strings.TrimPrefix(kubernetesVersion, "v"))
+		if parsed.GT(current) && (next == nil || parsed.LT(*next)) {
+			next = &parsed
+		}
+	}
+	if next != nil {
+		return fmt.Sprintf("v%s", next), true
+	}
+
+	current.Minor++
+	return fmt.Sprintf("v%s", current), len(kubernetesVersions) == 0
 }
 
 // beforeClusterDeleteHandler calls runtimeHookTestHandler with a blocking function which returns false if the Cluster

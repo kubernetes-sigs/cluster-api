@@ -126,7 +126,7 @@ func (webhook *MachinePool) validate(oldObj, newObj *clusterv1.MachinePool) erro
 	if !features.Gates.Enabled(features.MachinePool) {
 		return field.Forbidden(
 			specPath,
-			"can be set only if the MachinePool feature flag is enabled",
+			"can only be set if the MachinePool feature gate is enabled",
 		)
 	}
 	var allErrs field.ErrorList
@@ -185,7 +185,7 @@ func validateMachinePoolsFeatureGate[T any](machinePools []T, machinePoolsPath *
 		return nil
 	}
 	return field.ErrorList{
-		field.Forbidden(machinePoolsPath, "can be set only if the MachinePool feature flag is enabled"),
+		field.Forbidden(machinePoolsPath, "can only be set if the MachinePool feature gate is enabled"),
 	}
 }
 
@@ -198,7 +198,7 @@ func validateMachinePoolTaints(taints []clusterv1.MachineTaint, taintsPath *fiel
 		field.Forbidden(taintsPath, "taints feature for MachinePools is not yet implemented"),
 	}
 	if !features.Gates.Enabled(features.MachineTaintPropagation) {
-		allErrs = append(allErrs, field.Forbidden(taintsPath, "taints are not allowed to be set when the feature gate MachineTaintPropagation is disabled"))
+		allErrs = append(allErrs, field.Forbidden(taintsPath, "can only be set if the MachineTaintPropagation feature gate is enabled"))
 	}
 	return allErrs
 }

@@ -262,6 +262,15 @@ var cacheSyncBackoff = wait.Backoff{
 	Jitter:   0.4,
 }
 
+// envtestClusterCacheReader returns the same reader for every Cluster.
+type envtestClusterCacheReader struct {
+	reader client.Reader
+}
+
+func (r envtestClusterCacheReader) GetReader(_ context.Context, _ client.ObjectKey) (client.Reader, error) {
+	return r.reader, nil
+}
+
 // Environment encapsulates a Kubernetes local test environment.
 type Environment struct {
 	manager.Manager
@@ -428,7 +437,14 @@ func newEnvironment(ctx context.Context, scheme *runtime.Scheme, additionalCRDDi
 
 	mhcCELProgramCache := cache.New[cel.ProgramEntry](ctx, 1*time.Hour)
 
-	if err := (&coreadmission.Cluster{Client: mgr.GetClient(), MHCProgramCache: mhcCELProgramCache}).SetupWebhookWithManager(mgr); err != nil {
+	if err := (&coreadmission.Cluster{
+		Client: mgr.GetClient(),
+		// Note: Intentionally the envtest API server is also the workload cluster of every Cluster, because there are no
+		// separate workload clusters.
+		// TODO(envtest): Move the creation of the ClusterCache from the test suites into this func and use it here.
+		ClusterCacheReader: envtestClusterCacheReader{reader: mgr.GetClient()},
+		MHCProgramCache:    mhcCELProgramCache,
+	}).SetupWebhookWithManager(mgr); err != nil {
 		klog.Fatalf("unable to create webhook: %+v", err)
 	}
 	if err := (&coreadmission.ClusterClass{Client: mgr.GetClient(), MHCProgramCache: mhcCELProgramCache}).SetupWebhookWithManager(mgr); err != nil {

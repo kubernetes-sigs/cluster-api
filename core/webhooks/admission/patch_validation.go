@@ -125,7 +125,7 @@ func validatePatchDefinitions(patch clusterv1.ClusterClassPatch, clusterClass *c
 			allErrs = append(allErrs,
 				field.Forbidden(
 					path.Child("external"),
-					"patch.external can be used only if the RuntimeSDK feature flag is enabled",
+					"patch.external can be used only if the RuntimeSDK feature gate is enabled",
 				))
 		}
 		if patch.External.ValidateTopologyExtension == "" && patch.External.GeneratePatchesExtension == "" {

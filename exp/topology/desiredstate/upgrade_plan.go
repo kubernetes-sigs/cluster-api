@@ -450,7 +450,7 @@ func (r GenerateUpgradePlanCacheEntry) Key() string {
 func GetUpgradePlanFromExtension(runtimeClient runtimeclient.Client, getUpgradePlanCache cache.Cache[GenerateUpgradePlanCacheEntry], cluster *clusterv1.Cluster, extensionName string) func(ctx context.Context, desiredVersion, currentControlPlaneVersion, currentMinWorkersVersion string) ([]string, []string, error) {
 	return func(ctx context.Context, desiredVersion, currentControlPlaneVersion, currentMinWorkersVersion string) ([]string, []string, error) {
 		if !features.Gates.Enabled(features.RuntimeSDK) {
-			return nil, nil, pkgerrors.Errorf("can not use GenerateUpgradePlan extension %q if RuntimeSDK feature flag is disabled", extensionName)
+			return nil, nil, pkgerrors.Errorf("can not use GenerateUpgradePlan extension %q if RuntimeSDK feature gate is disabled", extensionName)
 		}
 		log := ctrl.LoggerFrom(ctx)
 

@@ -39,6 +39,8 @@ import (
 	"sigs.k8s.io/cluster-api/core/reconcilers/machinedeployment/mdutil"
 	"sigs.k8s.io/cluster-api/internal/util/inplace"
 	"sigs.k8s.io/cluster-api/pkg/features"
+	"sigs.k8s.io/cluster-api/util"
+	"sigs.k8s.io/cluster-api/util/conditions"
 )
 
 func TestReconcileReplicasPendingAcknowledgeMove(t *testing.T) {
@@ -733,16 +735,63 @@ func TestReconcileNewMachineSet(t *testing.T) {
 	}
 }
 
+func withAvailableCondition(status metav1.ConditionStatus) fakeMachinesOption {
+	return func(m *clusterv1.Machine) {
+		m.Status.Conditions = []metav1.Condition{{Type: clusterv1.MachineAvailableCondition, Status: status}}
+	}
+}
+
+func withDeletionTimestamp() fakeMachinesOption {
+	return func(m *clusterv1.Machine) {
+		m.DeletionTimestamp = new(metav1.Now())
+	}
+}
+
+// healthyMachines creates count Machines positively reporting Available=true.
+// Fixtures must list the actual healthy Machines: Machines absent from the
+// planner list are unknown and must not be assumed available.
+func healthyMachines(prefix, ownedByMS, failureDomain string, count int) []*clusterv1.Machine {
+	machines := make([]*clusterv1.Machine, 0, count)
+	for i := range count {
+		machines = append(machines, createM(fmt.Sprintf("%s-%d", prefix, i), ownedByMS, failureDomain, withAvailableCondition(metav1.ConditionTrue)))
+	}
+	return machines
+}
+
+// statusMachines creates statusReplicas Machines for a MachineSet, the first
+// statusAvailableReplicas of them positively reporting Available=true and the
+// rest Available=false, mirroring status.replicas/status.availableReplicas.
+// Fixtures must list these Machines explicitly: Machines absent from the
+// planner list are unknown and must not be assumed available or unavailable.
+func statusMachines(prefix, ownedByMS, failureDomain string, statusReplicas, statusAvailableReplicas int) []*clusterv1.Machine {
+	machines := make([]*clusterv1.Machine, 0, statusReplicas)
+	for i := range statusReplicas {
+		status := metav1.ConditionFalse
+		if i < statusAvailableReplicas {
+			status = metav1.ConditionTrue
+		}
+		machines = append(machines, createM(fmt.Sprintf("%s-%d", prefix, i), ownedByMS, failureDomain, withAvailableCondition(status)))
+	}
+	return machines
+}
+
 func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 	var ctx = context.Background()
 
 	tests := []struct {
-		name                       string
-		md                         *clusterv1.MachineDeployment
-		scaleIntent                map[string]int32
-		newMS                      *clusterv1.MachineSet
-		oldMSs                     []*clusterv1.MachineSet
-		machines                   []*clusterv1.Machine
+		name        string
+		md          *clusterv1.MachineDeployment
+		scaleIntent map[string]int32
+		newMS       *clusterv1.MachineSet
+		oldMSs      []*clusterv1.MachineSet
+		// machines is the Machine list visible to the rollout planner; it may
+		// deliberately be incomplete.
+		machines []*clusterv1.Machine
+		// actualMachines, when set, is the complete list of Machines which
+		// actually exist. It is only used by the minAvailability check below,
+		// so incomplete planner-visible lists do not make the check itself
+		// under-count surviving replicas. When nil, machines is the actual list.
+		actualMachines             []*clusterv1.Machine
 		skipMaxUnavailabilityCheck bool
 		// pendingMSs, blockedMSs, inPlaceUpdateCandidates and inPlaceUpdateCandidatesNotAffectingAvailability are the outcome of canUpdateMachineSetInPlaceDecisions.
 		pendingMSs                                      sets.Set[string]
@@ -798,6 +847,325 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 			expectedNotes:              map[string][]string{},
 		},
 		{
+			name:        "scale down up to maxUnavailable when Machines from a previous reconcile are already deleting and not available",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 100, withRollingUpdateStrategy(0, 15)),
+			newMS:       createMS("ms2", "v2", 10, withStatusReplicas(10), withStatusAvailableReplicas(10)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 82, withStatusReplicas(90), withStatusAvailableReplicas(82)),
+			},
+			// List every actual Machine: 82 healthy + 8 deleting on the old MS,
+			// 10 healthy on the new MS. Absent Machines are unknown, not available.
+			machines: append(append([]*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m3", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m4", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m5", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m6", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m7", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m8", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+			}, healthyMachines("old-healthy", "ms1", "v1", 82)...), healthyMachines("new-healthy", "ms2", "v2", 10)...),
+			expectScaleIntent: map[string]int32{
+				"ms1": 75,
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {"92 available replicas > 85 minimum available replicas"},
+			},
+		},
+		{
+			name:        "do not scale down when previous scale down is requested but no Machine is deleting yet and the unavailable replica might be a broken Machine",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 2)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "scale down when previous scale down target is already deleting and not available, same aggregates as broken Machine case",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 2)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{
+				"ms1": 3,
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {"5 available replicas > 4 minimum available replicas"},
+			},
+		},
+		{
+			name:        "do not scale down when a deleting Machine already reports not available but MachineSet status still counts it as available",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 2)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "do not scale down when MachineSet status already reports fewer available replicas than Machine conditions",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 2)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(3)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "scale down when a deleting Machine already reports not available but availability buffer remains",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 3)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{
+				"ms1": 3,
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {"4 available replicas > 3 minimum available replicas"},
+			},
+		},
+		{
+			name:        "do not scale down when status.replicas is stale and the actual Machine list shows more pending deletions than status",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 7, withRollingUpdateStrategy(0, 3)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "do not scale down when the new MachineSet Machine list is incomplete and the missing Machine might be unavailable",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 1)),
+			newMS:       createMS("ms2", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(2)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				// Old MS complete: 4 healthy + 1 deleting and not available.
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				// New MS incomplete: only 1 of 2 Machines listed. The missing
+				// Machine is actually unavailable, so actual availability is
+				// 5 == minAvailable and no further scale down is allowed.
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			// Actual complete list: the Machine missing from the planner list
+			// exists and is unavailable.
+			actualMachines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new-unavailable", "ms2", "v2", withAvailableCondition(metav1.ConditionFalse)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "do not scale down when the new MachineSet Machine list is incomplete and there is no pending scale down",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 1)),
+			newMS:       createMS("ms2", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(2)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(4), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			actualMachines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new-unavailable", "ms2", "v2", withAvailableCondition(metav1.ConditionFalse)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "do not release pending scale down budget when the old MachineSet Machine list is incomplete",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 2)),
+			newMS:       createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(5), withStatusAvailableReplicas(4)),
+			},
+			machines: []*clusterv1.Machine{
+				// Only the deleting Machine is listed; the 4 healthy Machines are
+				// absent, so the pending budget must stay reserved.
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			// Actual complete list: 4 healthy + 1 deleting on the old MS and
+			// 1 healthy on the new MS, i.e. 5 available >= 4 minAvailable. The
+			// minAvailability check must use this list, not the incomplete
+			// planner-visible list above (which only shows 1 available).
+			actualMachines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withDeletionTimestamp(), withAvailableCondition(metav1.ConditionFalse)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "do not scale down when availability is exactly at minAvailable even if unavailable Machines exist and the Machine list is complete",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 5, withRollingUpdateStrategy(0, 3)),
+			newMS:       createMS("ms2", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 3, withStatusReplicas(3), withStatusAvailableReplicas(1)),
+			},
+			// Complete list, no pending deletion: 1 available + 2 unavailable
+			// on the old MS, 1 available + 1 unavailable on the new MS, i.e.
+			// exactly 2 available == minAvailable. The unavailable Machines
+			// cannot be credited, because the MachineSet controller might
+			// delete the available Machine first.
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new-unavailable", "ms2", "v2", withAvailableCondition(metav1.ConditionFalse)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
+			name:        "scale down unavailable replicas when the availability buffer covers the worst-case loss",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 5, withRollingUpdateStrategy(0, 4)),
+			newMS:       createMS("ms2", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(1)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 3, withStatusReplicas(3), withStatusAvailableReplicas(1)),
+			},
+			// Same complete list as above, but minAvailable is 1, so the
+			// buffer (2 available - 1 minAvailable) covers deleting the
+			// available Machine first; scaling down by the 2 unavailable
+			// replicas is allowed.
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionFalse)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new-unavailable", "ms2", "v2", withAvailableCondition(metav1.ConditionFalse)),
+			},
+			expectScaleIntent: map[string]int32{
+				"ms1": 1,
+			},
+			expectedNotes: map[string][]string{
+				"ms1": {"2 available replicas > 1 minimum available replicas"},
+			},
+		},
+		{
+			name:        "do not scale down when no Machine of the new MachineSet is listed but Machines of the old MachineSet are known",
+			scaleIntent: map[string]int32{},
+			md:          createMD("v2", 6, withRollingUpdateStrategy(0, 1)),
+			newMS:       createMS("ms2", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(2)),
+			oldMSs: []*clusterv1.MachineSet{
+				createMS("ms1", "v1", 4, withStatusReplicas(4), withStatusAvailableReplicas(4)),
+			},
+			// The planner only sees the 4 healthy old Machines; no Machine of
+			// the new MachineSet is listed. Its status claims 2 available, but
+			// only 1 actually is, so total actual availability is 5, exactly
+			// minAvailable. Because the Machine list is not entirely empty,
+			// the aggregate fallback must not apply to the new MachineSet:
+			// scaling the old MachineSet 4 -> 3 would leave 4 available.
+			machines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+			},
+			actualMachines: []*clusterv1.Machine{
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m-new-unavailable", "ms2", "v2", withAvailableCondition(metav1.ConditionFalse)),
+			},
+			expectScaleIntent: map[string]int32{},
+			expectedNotes:     map[string][]string{},
+		},
+		{
 			name:        "do not scale down if there are more replicas than minAvailable replicas, but scale down from a previous reconcile already takes the availability buffer",
 			scaleIntent: map[string]int32{},
 			md:          createMD("v2", 3, withRollingUpdateStrategy(1, 0)),
@@ -821,9 +1189,10 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				createMS("ms2", "v2", 1, withStatusReplicas(1), withStatusAvailableReplicas(1)), // MS with a machine updating in place (does not affect availability)
 			},
 			machines: []*clusterv1.Machine{ // in this test it is required to define machines because the test is checking a code path validating UpdateInProgressAnnotation on Machine
-				createM("m1", "ms1", "v1"),
-				createM("m2", "ms1", "v1"),
-				createM("m3", "ms2", "v2", withMAnnotation(clusterv1.UpdateInProgressAnnotation, "{\"affectsAvailability\":false}")),
+				createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+				createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue), withMAnnotation(clusterv1.UpdateInProgressAnnotation, "{\"affectsAvailability\":false}")),
+				createM("m4", "ms3", "v3", withAvailableCondition(metav1.ConditionTrue)),
 			},
 			expectScaleIntent: map[string]int32{
 				// no new scale down intent for oldMSs (ms1,  ms2):
@@ -962,6 +1331,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				createMS("ms2", "v1", 1, withStatusReplicas(1), withStatusAvailableReplicas(0)), // no replicas are available
 				createMS("ms3", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(0)), // no replicas are available
 			},
+			machines: append(append(append(statusMachines("ms4", "ms4", "v3", 1, 1), statusMachines("ms1", "ms1", "v0", 2, 2)...), statusMachines("ms2", "ms2", "v1", 1, 0)...), statusMachines("ms3", "ms3", "v2", 2, 0)...),
 			expectScaleIntent: map[string]int32{
 				// new scale down intent for oldMSs:
 				// ms1 skipped in the first iteration because it does not have any unavailable replica
@@ -984,6 +1354,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				createMS("ms2", "v1", 1, withStatusReplicas(1), withStatusAvailableReplicas(0)), // no replicas are available
 				createMS("ms3", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(0)), // no replicas are available
 			},
+			machines: append(append(append(statusMachines("ms4", "ms4", "v3", 1, 1), statusMachines("ms1", "ms1", "v0", 3, 3)...), statusMachines("ms2", "ms2", "v1", 1, 0)...), statusMachines("ms3", "ms3", "v2", 2, 0)...),
 			expectScaleIntent: map[string]int32{
 				// new scale down intent for oldMSs:
 				// ms1 skipped in the first iteration because it does not have any unavailable replica
@@ -1007,6 +1378,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				createMS("ms2", "v1", 2, withStatusReplicas(1), withStatusAvailableReplicas(0)), // no replicas are available, 1 replica without machine
 				createMS("ms3", "v2", 5, withStatusReplicas(2), withStatusAvailableReplicas(0)), // no replicas are available, 3 replicas without machines
 			},
+			machines: append(append(append(statusMachines("ms4", "ms4", "v3", 1, 1), statusMachines("ms1", "ms1", "v0", 3, 3)...), statusMachines("ms2", "ms2", "v1", 1, 0)...), statusMachines("ms3", "ms3", "v2", 2, 0)...),
 			expectScaleIntent: map[string]int32{
 				// new scale down intent for oldMSs:
 				// ms1 skipped in the first iteration because it does not have any unavailable replica
@@ -1030,6 +1402,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				createMS("ms2", "v1", 1, withStatusReplicas(1), withStatusAvailableReplicas(0)), // no replicas are available
 				createMS("ms3", "v2", 2, withStatusReplicas(2), withStatusAvailableReplicas(1)), // only 1 replica is available
 			},
+			machines: append(append(append(statusMachines("ms4", "ms4", "v3", 1, 1), statusMachines("ms1", "ms1", "v0", 1, 1)...), statusMachines("ms2", "ms2", "v1", 1, 0)...), statusMachines("ms3", "ms3", "v2", 2, 1)...),
 			expectScaleIntent: map[string]int32{
 				// new scale down intent for oldMSs:
 				"ms2": 0, // 0 available replicas from ms2, it can be scaled down to 0 without any impact on availability (-1)
@@ -1050,6 +1423,7 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 				createMS("ms2", "v1", 3, withStatusReplicas(1), withStatusAvailableReplicas(0)), // no replicas are available, 2 replica without machines
 				createMS("ms3", "v2", 3, withStatusReplicas(2), withStatusAvailableReplicas(1)), // only 1 replica is available, 1 replica without machine
 			},
+			machines: append(append(append(statusMachines("ms4", "ms4", "v3", 1, 1), statusMachines("ms1", "ms1", "v0", 1, 1)...), statusMachines("ms2", "ms2", "v1", 1, 0)...), statusMachines("ms3", "ms3", "v2", 2, 1)...),
 			expectScaleIntent: map[string]int32{
 				// new scale down intent for oldMSs:
 				"ms1": 1, // 1 replica without machine, it can be scaled down to 1 without any impact on availability (-1)
@@ -1250,19 +1624,60 @@ func Test_reconcileOldMachineSetsRollingUpdate(t *testing.T) {
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(p.scaleIntents).To(Equal(tt.expectScaleIntent), "unexpected scaleIntents")
 
-			// Check we are not breaching minAvailability by simulating what will happen by applying intent + worst scenario when a machine deletion is always an available machine deletion.
+			// Check we are not breaching minAvailability by simulating what will
+			// happen by applying intent + worst scenario when a machine deletion
+			// is always an available machine deletion. Surviving replicas are
+			// computed independently from the fixture Machines and status, never
+			// via the production planner helpers, so the check cannot validate
+			// the planner with its own assumptions. The check runs on the actual
+			// Machine list (actualMachines when the planner-visible list is
+			// deliberately incomplete); Machines absent from that list are
+			// assumed unavailable (lower bound), and only when no Machine at
+			// all is listed for a MachineSet does the check fall back to
+			// status.availableReplicas, matching those legacy fixtures.
+			actualMachines := tt.machines
+			if tt.actualMachines != nil {
+				actualMachines = tt.actualMachines
+			}
+			survivingAvailable := func(ms *clusterv1.MachineSet) (available, controlled, deletingAvailable, deletingNotAvailable int32) {
+				for _, m := range actualMachines {
+					if !util.IsControlledBy(m, ms, clusterv1.GroupVersion.WithKind("MachineSet").GroupKind()) {
+						continue
+					}
+					controlled++
+					isAvailable := conditions.IsTrue(m, clusterv1.MachineAvailableCondition) && !inplace.IsUpdateInProgressAndAffectsAvailability(m)
+					if isAvailable {
+						available++
+					}
+					if !m.DeletionTimestamp.IsZero() {
+						if isAvailable {
+							deletingAvailable++
+						} else {
+							deletingNotAvailable++
+						}
+					}
+				}
+				if controlled == 0 {
+					available = max(min(ptr.Deref(ms.Status.AvailableReplicas, 0), ptr.Deref(ms.Status.Replicas, 0)), 0)
+				}
+				return available, controlled, deletingAvailable, deletingNotAvailable
+			}
+			totAvailableReplicas, _, _, _ := survivingAvailable(tt.newMS)
 			for _, oldMS := range tt.oldMSs {
+				available, controlled, deletingAvailable, deletingNotAvailable := survivingAvailable(oldMS)
+				totAvailableReplicas += available
 				scaleIntent, ok := p.scaleIntents[oldMS.Name]
 				if !ok {
 					continue
 				}
-				machineScaleDown := max(ptr.Deref(oldMS.Status.Replicas, 0)-scaleIntent, 0)
-				if machineScaleDown > 0 {
-					oldMS.Status.AvailableReplicas = new(max(ptr.Deref(oldMS.Status.AvailableReplicas, 0)-machineScaleDown, 0))
-				}
+				// Machines already deleting and not available cannot reduce
+				// availability again; only the remaining deletions are worst-case
+				// assumed to delete available machines.
+				existingReplicas := max(ptr.Deref(oldMS.Status.Replicas, 0), controlled)
+				machineScaleDown := max(existingReplicas-scaleIntent-deletingNotAvailable, 0)
+				totAvailableReplicas -= min(max(available-deletingAvailable, 0), machineScaleDown)
 			}
 			minAvailableReplicas := ptr.Deref(tt.md.Spec.Replicas, 0) - mdutil.MaxUnavailable(*tt.md)
-			totAvailableReplicas := ptr.Deref(mdutil.GetAvailableReplicaCountForMachineSets(append(tt.oldMSs, tt.newMS)), 0)
 			if !tt.skipMaxUnavailabilityCheck {
 				g.Expect(totAvailableReplicas).To(BeNumerically(">=", minAvailableReplicas), "totAvailable machines is less than minAvailable")
 			} else {
@@ -1730,14 +2145,14 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already deleted
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m7", "ms2", "v2"),
-						createM("m8", "ms2", "v2"),
-						createM("m9", "ms2", "v2"),
+						createM("m7", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m8", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m9", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 9,
@@ -1774,20 +2189,20 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already deleted
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
-						createM("m7", "ms1", "v1"),
-						createM("m8", "ms1", "v1"),
-						createM("m9", "ms1", "v1"),
-						createM("m10", "ms1", "v1"),
-						createM("m11", "ms1", "v1"),
-						createM("m12", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m7", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m8", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m9", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m10", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m11", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m12", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m13", "ms2", "v2"),
-						createM("m14", "ms2", "v2"),
-						createM("m15", "ms2", "v2"),
+						createM("m13", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m14", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m15", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 15,
@@ -1824,14 +2239,14 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already deleted
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m7", "ms2", "v2"),
-						createM("m8", "ms2", "v2"),
-						createM("m9", "ms2", "v2"),
+						createM("m7", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m8", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m9", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 9,
@@ -1972,15 +2387,15 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already moved to ms2
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
 						// "m1", "m2", "m3" already updated in place
-						createM("m1", "ms2", "v2"),
-						createM("m2", "ms2", "v2"),
-						createM("m3", "ms2", "v2"),
+						createM("m1", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 6,
@@ -2015,21 +2430,21 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already moved to ms2
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
-						createM("m7", "ms1", "v1"),
-						createM("m8", "ms1", "v1"),
-						createM("m9", "ms1", "v1"),
-						createM("m10", "ms1", "v1"),
-						createM("m11", "ms1", "v1"),
-						createM("m12", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m7", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m8", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m9", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m10", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m11", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m12", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
 						// "m1", "m2", "m3" already updated in place
-						createM("m1", "ms2", "v2"),
-						createM("m2", "ms2", "v2"),
-						createM("m3", "ms2", "v2"),
+						createM("m1", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 12,
@@ -2068,15 +2483,15 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already moved to ms2
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
 						// "m1", "m2", "m3" already updated in place
-						createM("m1", "ms2", "v2"),
-						createM("m2", "ms2", "v2"),
-						createM("m3", "ms2", "v2"),
+						createM("m1", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 6,
@@ -2205,15 +2620,15 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already moved to ms2
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
 						// "m1", "m2", "m3" already updated in place
-						createM("m1", "ms2", "v2"),
-						createM("m2", "ms2", "v2"),
-						createM("m3", "ms2", "v2"),
+						createM("m1", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 6,
@@ -2248,21 +2663,21 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already moved to ms2
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
-						createM("m7", "ms1", "v1"),
-						createM("m8", "ms1", "v1"),
-						createM("m9", "ms1", "v1"),
-						createM("m10", "ms1", "v1"),
-						createM("m11", "ms1", "v1"),
-						createM("m12", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m7", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m8", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m9", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m10", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m11", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m12", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
 						// "m1", "m2", "m3" already updated in place
-						createM("m1", "ms2", "v2"),
-						createM("m2", "ms2", "v2"),
-						createM("m3", "ms2", "v2"),
+						createM("m1", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 12,
@@ -2301,15 +2716,15 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
 						// "m1", "m2", "m3" already moved to ms2
-						createM("m4", "ms1", "v1"),
-						createM("m5", "ms1", "v1"),
-						createM("m6", "ms1", "v1"),
+						createM("m4", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
 						// "m1", "m2", "m3" already updated in place
-						createM("m1", "ms2", "v2"),
-						createM("m2", "ms2", "v2"),
-						createM("m3", "ms2", "v2"),
+						createM("m1", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 6,
@@ -2341,11 +2756,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2518,11 +2933,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2566,11 +2981,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2615,11 +3030,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2666,11 +3081,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2710,11 +3125,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2758,11 +3173,11 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m3", "ms2", "v2"),
+						createM("m3", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 3,
@@ -2804,14 +3219,14 @@ func Test_RollingUpdateSequences(t *testing.T) {
 				},
 				machineSetMachines: map[string][]*clusterv1.Machine{
 					"ms1": {
-						createM("m1", "ms1", "v1"),
-						createM("m2", "ms1", "v1"),
-						createM("m3", "ms1", "v1"),
+						createM("m1", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m2", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m3", "ms1", "v1", withAvailableCondition(metav1.ConditionTrue)),
 					},
 					"ms2": {
-						createM("m4", "ms2", "v2"),
-						createM("m5", "ms2", "v2"),
-						createM("m6", "ms2", "v2"),
+						createM("m4", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m5", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
+						createM("m6", "ms2", "v2", withAvailableCondition(metav1.ConditionTrue)),
 					},
 				},
 				machineUID: 6,

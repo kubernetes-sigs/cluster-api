@@ -60,6 +60,9 @@ var (
 	cacheFiles                 = map[string][]byte{}
 	retryableOperationInterval = 10 * time.Second
 	retryableOperationTimeout  = 1 * time.Minute
+
+	// gitHubReleaseDownloadBaseURL is the base URL used to download release assets with a plain http get.
+	gitHubReleaseDownloadBaseURL = "https://github.com"
 )
 
 // gitHubRepository provides support for providers hosted on GitHub.
@@ -413,11 +416,18 @@ func (g *gitHubRepository) getReleaseByTag(ctx context.Context, tag string) (*gi
 
 // httpGetFilesFromRelease gets a file from github using http get.
 func (g *gitHubRepository) httpGetFilesFromRelease(ctx context.Context, version, fileName string) ([]byte, error) {
-	downloadURL := fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", g.owner, g.repository, version, fileName)
+	downloadURL := fmt.Sprintf("%s/%s/%s/releases/download/%s/%s", gitHubReleaseDownloadBaseURL, g.owner, g.repository, version, fileName)
 	var retryError error
 	var content []byte
-	_ = wait.PollUntilContextTimeout(ctx, retryableOperationInterval, retryableOperationTimeout, true, func(context.Context) (bool, error) {
-		resp, err := http.Get(downloadURL) //nolint:gosec,noctx
+	_ = wait.PollUntilContextTimeout(ctx, retryableOperationInterval, retryableOperationTimeout, true, func(ctx context.Context) (bool, error) {
+		// Use the context of the poll, so a request that never completes is cancelled when the
+		// retry timeout expires or the caller cancels the context, instead of blocking forever.
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, http.NoBody)
+		if err != nil {
+			retryError = pkgerrors.Wrap(err, "error creating request")
+			return true, nil
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			retryError = pkgerrors.Wrap(err, "error sending request")
 			return false, nil

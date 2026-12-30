@@ -17,18 +17,131 @@ limitations under the License.
 package machinepool
 
 import (
+	"context"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
 )
+
+func TestMachinePoolDeleteRetiredNodes(t *testing.T) {
+	tests := []struct {
+		name           string
+		nodeRefs       []corev1.ObjectReference
+		providerIDList []string
+		noProviderID   bool
+		wantDeleted    bool
+	}{
+		{
+			name:           "delete the referenced retired node",
+			nodeRefs:       []corev1.ObjectReference{{Name: "node-1", UID: "uid-1"}},
+			providerIDList: []string{"test://active"},
+			wantDeleted:    true,
+		},
+		{
+			name:           "preserve a node whose provider ID is still in the pool",
+			nodeRefs:       []corev1.ObjectReference{{Name: "node-1", UID: "uid-1"}},
+			providerIDList: []string{"", "test://retired"},
+		},
+		{
+			name:         "preserve a node without a provider ID",
+			nodeRefs:     []corev1.ObjectReference{{Name: "node-1", UID: "uid-1"}},
+			noProviderID: true,
+		},
+		{
+			name:     "preserve a replacement with the same name and a different UID",
+			nodeRefs: []corev1.ObjectReference{{Name: "node-1", UID: "old-uid"}},
+		},
+		{
+			name:     "preserve a node when the saved reference has no UID",
+			nodeRefs: []corev1.ObjectReference{{Name: "node-1"}},
+		},
+		{
+			name:     "ignore a reference to a node that no longer exists",
+			nodeRefs: []corev1.ObjectReference{{Name: "missing", UID: "missing-uid"}},
+		},
+		{
+			name:        "delete a referenced node when the pool has no provider IDs",
+			nodeRefs:    []corev1.ObjectReference{{Name: "node-1", UID: "uid-1"}},
+			wantDeleted: true,
+		},
+		{
+			name: "skip a reused name and continue deleting retired nodes",
+			nodeRefs: []corev1.ObjectReference{
+				{Name: "node-2", UID: "old-uid"},
+				{Name: "node-1", UID: "uid-1"},
+			},
+			wantDeleted: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "node-1", UID: "uid-1"},
+				Spec:       corev1.NodeSpec{ProviderID: "test://retired"},
+			}
+			if tt.noProviderID {
+				node.Spec.ProviderID = ""
+			}
+			replacement := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: "node-2", UID: "replacement-uid"},
+				Spec:       corev1.NodeSpec{ProviderID: "test://replacement"},
+			}
+			c := fake.NewClientBuilder().WithObjects(node, replacement).Build()
+			r := &Reconciler{}
+			g.Expect(r.deleteRetiredNodes(ctx, c, tt.nodeRefs, tt.providerIDList)).To(Succeed())
+			err := c.Get(ctx, client.ObjectKeyFromObject(node), &corev1.Node{})
+			if tt.wantDeleted {
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			} else {
+				g.Expect(err).ToNot(HaveOccurred())
+			}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(replacement), &corev1.Node{})).To(Succeed())
+		})
+	}
+}
+
+func TestMachinePoolDeleteRetiredNodesWithConcurrentReplacement(t *testing.T) {
+	g := NewWithT(t)
+	c, err := client.NewWithWatch(env.Config, client.Options{Scheme: env.GetScheme()})
+	g.Expect(err).ToNot(HaveOccurred())
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "retired-node-"},
+		Spec:       corev1.NodeSpec{ProviderID: "test://retired"},
+	}
+	g.Expect(c.Create(ctx, node)).To(Succeed())
+	t.Cleanup(func() {
+		g.Expect(client.IgnoreNotFound(c.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node.Name}}))).To(Succeed())
+	})
+	replacement := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: node.Name},
+		Spec:       corev1.NodeSpec{ProviderID: "test://replacement"},
+	}
+	racingClient := interceptor.NewClient(c, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			// Replace the Node after the reconciler's Get, before its Delete reaches the API server.
+			g.Expect(c.Delete(ctx, obj)).To(Succeed())
+			g.Expect(c.Create(ctx, replacement)).To(Succeed())
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	r := &Reconciler{}
+	err = r.deleteRetiredNodes(ctx, racingClient, []corev1.ObjectReference{{Name: node.Name, UID: node.UID}}, nil)
+	g.Expect(apierrors.IsConflict(err)).To(BeTrue(), "the API server must reject deletion of a different UID")
+	got := &corev1.Node{}
+	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(replacement), got)).To(Succeed())
+	g.Expect(got.UID).To(Equal(replacement.UID))
+}
 
 func TestMachinePoolGetNodeReference(t *testing.T) {
 	r := &Reconciler{

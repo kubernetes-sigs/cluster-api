@@ -242,7 +242,9 @@ func restoreBoolIntentJSONSchemaProps(src *clusterv1beta1.JSONSchemaProps, dst *
 	for i, value := range dst.AllOf {
 		srcValue := src.AllOf[i]
 		var restoredValueOpenAPIV3Schema *clusterv1.JSONSchemaProps
-		if restored != nil && len(src.AllOf) == len(dst.AllOf) {
+		// Note: The restored entry is optional, if it cannot be found the bool intent is recovered from the default
+		// (nil unless the v1beta1 value is true).  Same for OneOf and AnyOf.
+		if restored != nil && len(src.AllOf) == len(dst.AllOf) && len(restored.AllOf) == len(dst.AllOf) {
 			restoredValueOpenAPIV3Schema = &restored.AllOf[i]
 		}
 		if err := restoreBoolIntentJSONSchemaProps(&srcValue, &value, hasRestored, restoredValueOpenAPIV3Schema); err != nil {
@@ -253,7 +255,7 @@ func restoreBoolIntentJSONSchemaProps(src *clusterv1beta1.JSONSchemaProps, dst *
 	for i, value := range dst.OneOf {
 		srcValue := src.OneOf[i]
 		var restoredValueOpenAPIV3Schema *clusterv1.JSONSchemaProps
-		if restored != nil && len(src.OneOf) == len(dst.OneOf) {
+		if restored != nil && len(src.OneOf) == len(dst.OneOf) && len(restored.OneOf) == len(dst.OneOf) {
 			restoredValueOpenAPIV3Schema = &restored.OneOf[i]
 		}
 		if err := restoreBoolIntentJSONSchemaProps(&srcValue, &value, hasRestored, restoredValueOpenAPIV3Schema); err != nil {
@@ -264,7 +266,7 @@ func restoreBoolIntentJSONSchemaProps(src *clusterv1beta1.JSONSchemaProps, dst *
 	for i, value := range dst.AnyOf {
 		srcValue := src.AnyOf[i]
 		var restoredValueOpenAPIV3Schema *clusterv1.JSONSchemaProps
-		if restored != nil && len(src.AnyOf) == len(dst.AnyOf) {
+		if restored != nil && len(src.AnyOf) == len(dst.AnyOf) && len(restored.AnyOf) == len(dst.AnyOf) {
 			restoredValueOpenAPIV3Schema = &restored.AnyOf[i]
 		}
 		if err := restoreBoolIntentJSONSchemaProps(&srcValue, &value, hasRestored, restoredValueOpenAPIV3Schema); err != nil {
@@ -300,7 +302,136 @@ func ConvertClusterClassHubToV1Beta1(_ context.Context, src *clusterv1.ClusterCl
 	}
 	dropEmptyStringsClusterClass(dst)
 
-	return conversionutil.MarshalDataUnsafeNoCopy(src, dst)
+	// Note: Only put the fields into the conversion annotation that are actually restored in
+	// ConvertClusterClassV1Beta1ToHub to reduce memory usage.
+	return conversionutil.MarshalDataUnsafeNoCopy(clusterClassFieldsToRestore(src), dst)
+}
+
+// clusterClassFieldsToRestore returns a ClusterClass that only contains the fields restored by ConvertClusterClassV1Beta1ToHub,
+// plus the names used to match the restored entries with the converted ones.
+func clusterClassFieldsToRestore(src *clusterv1.ClusterClass) *clusterv1.ClusterClass {
+	out := &clusterv1.ClusterClass{}
+
+	out.Spec.Infrastructure.Template = src.Spec.Infrastructure.Template
+	out.Spec.ControlPlane.Template = src.Spec.ControlPlane.Template
+	out.Spec.ControlPlane.MachineInfrastructure.Template = src.Spec.ControlPlane.MachineInfrastructure.Template
+
+	for _, md := range src.Spec.Workers.MachineDeployments {
+		mdOut := clusterv1.MachineDeploymentClass{Class: md.Class}
+		mdOut.Bootstrap.Template = md.Bootstrap.Template
+		mdOut.Infrastructure.Template = md.Infrastructure.Template
+		out.Spec.Workers.MachineDeployments = append(out.Spec.Workers.MachineDeployments, mdOut)
+	}
+	for _, mp := range src.Spec.Workers.MachinePools {
+		mpOut := clusterv1.MachinePoolClass{Class: mp.Class}
+		mpOut.Bootstrap.Template = mp.Bootstrap.Template
+		mpOut.Infrastructure.Template = mp.Infrastructure.Template
+		out.Spec.Workers.MachinePools = append(out.Spec.Workers.MachinePools, mpOut)
+	}
+
+	for _, patch := range src.Spec.Patches {
+		patchOut := clusterv1.ClusterClassPatch{Name: patch.Name}
+		// Note: Intentionally keeping one entry per definition, definitions are matched by index.
+		patchOut.Definitions = make([]clusterv1.PatchDefinition, len(patch.Definitions))
+		for j, definition := range patch.Definitions {
+			patchOut.Definitions[j].Selector.MatchResources.InfrastructureCluster = definition.Selector.MatchResources.InfrastructureCluster
+			patchOut.Definitions[j].Selector.MatchResources.ControlPlane = definition.Selector.MatchResources.ControlPlane
+		}
+		out.Spec.Patches = append(out.Spec.Patches, patchOut)
+	}
+
+	for _, variable := range src.Spec.Variables {
+		variableOut := clusterv1.ClusterClassVariable{Name: variable.Name}
+		if schema := jsonSchemaPropsFieldsToRestore(&variable.Schema.OpenAPIV3Schema); schema != nil {
+			variableOut.Schema.OpenAPIV3Schema = *schema
+		}
+		out.Spec.Variables = append(out.Spec.Variables, variableOut)
+	}
+
+	for _, variable := range src.Status.Variables {
+		variableOut := clusterv1.ClusterClassStatusVariable{
+			Name:                variable.Name,
+			DefinitionsConflict: variable.DefinitionsConflict,
+		}
+		for _, definition := range variable.Definitions {
+			definitionOut := clusterv1.ClusterClassStatusVariableDefinition{From: definition.From}
+			if schema := jsonSchemaPropsFieldsToRestore(&definition.Schema.OpenAPIV3Schema); schema != nil {
+				definitionOut.Schema.OpenAPIV3Schema = *schema
+			}
+			variableOut.Definitions = append(variableOut.Definitions, definitionOut)
+		}
+		out.Status.Variables = append(out.Status.Variables, variableOut)
+	}
+
+	return out
+}
+
+// jsonSchemaPropsFieldsToRestore returns a JSONSchemaProps that only contains the *bool fields restored by
+// restoreBoolIntentJSONSchemaProps, or nil if there is nothing to restore in the schema and its nested schemas.
+func jsonSchemaPropsFieldsToRestore(src *clusterv1.JSONSchemaProps) *clusterv1.JSONSchemaProps {
+	out := &clusterv1.JSONSchemaProps{
+		UniqueItems:            src.UniqueItems,
+		ExclusiveMaximum:       src.ExclusiveMaximum,
+		ExclusiveMinimum:       src.ExclusiveMinimum,
+		XPreserveUnknownFields: src.XPreserveUnknownFields,
+		XIntOrString:           src.XIntOrString,
+	}
+	hasFields := out.UniqueItems != nil || out.ExclusiveMaximum != nil || out.ExclusiveMinimum != nil ||
+		out.XPreserveUnknownFields != nil || out.XIntOrString != nil
+
+	for name, property := range src.Properties {
+		if propertyOut := jsonSchemaPropsFieldsToRestore(&property); propertyOut != nil {
+			if out.Properties == nil {
+				out.Properties = map[string]clusterv1.JSONSchemaProps{}
+			}
+			out.Properties[name] = *propertyOut
+			hasFields = true
+		}
+	}
+	if src.AdditionalProperties != nil {
+		if out.AdditionalProperties = jsonSchemaPropsFieldsToRestore(src.AdditionalProperties); out.AdditionalProperties != nil {
+			hasFields = true
+		}
+	}
+	if src.Items != nil {
+		if out.Items = jsonSchemaPropsFieldsToRestore(src.Items); out.Items != nil {
+			hasFields = true
+		}
+	}
+	if src.Not != nil {
+		if out.Not = jsonSchemaPropsFieldsToRestore(src.Not); out.Not != nil {
+			hasFields = true
+		}
+	}
+
+	// Note: Intentionally keeping one entry per item, items are matched by index.
+	var itemsHaveFields bool
+	out.AllOf, itemsHaveFields = jsonSchemaPropsSliceFieldsToRestore(src.AllOf)
+	hasFields = hasFields || itemsHaveFields
+	out.OneOf, itemsHaveFields = jsonSchemaPropsSliceFieldsToRestore(src.OneOf)
+	hasFields = hasFields || itemsHaveFields
+	out.AnyOf, itemsHaveFields = jsonSchemaPropsSliceFieldsToRestore(src.AnyOf)
+	hasFields = hasFields || itemsHaveFields
+
+	if !hasFields {
+		return nil
+	}
+	return out
+}
+
+func jsonSchemaPropsSliceFieldsToRestore(src []clusterv1.JSONSchemaProps) ([]clusterv1.JSONSchemaProps, bool) {
+	out := make([]clusterv1.JSONSchemaProps, len(src))
+	hasFields := false
+	for i := range src {
+		if itemOut := jsonSchemaPropsFieldsToRestore(&src[i]); itemOut != nil {
+			out[i] = *itemOut
+			hasFields = true
+		}
+	}
+	if !hasFields {
+		return nil, false
+	}
+	return out, true
 }
 
 func dropEmptyStringsClusterClass(dst *clusterv1beta1.ClusterClass) {

@@ -17,6 +17,7 @@ limitations under the License.
 package machineset
 
 import (
+	"context"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -27,11 +28,14 @@ import (
 	utilfeature "k8s.io/component-base/featuregate/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	bootstrapv1 "sigs.k8s.io/cluster-api/api/bootstrap/kubeadm/v1beta2"
 	clusterv1 "sigs.k8s.io/cluster-api/api/core/v1beta2"
+	runtimehooksv1 "sigs.k8s.io/cluster-api/api/runtime/hooks/v1alpha1"
 	"sigs.k8s.io/cluster-api/internal/contract"
 	"sigs.k8s.io/cluster-api/pkg/features"
+	"sigs.k8s.io/cluster-api/pkg/runtimesdk/hooks"
 	"sigs.k8s.io/cluster-api/util/test/builder"
 )
 
@@ -932,4 +936,83 @@ func TestMachineSetReconciler_shouldRun(t *testing.T) {
 			g.Expect(actual).To(Equal(tt.expected))
 		})
 	}
+}
+
+func TestControlPlaneStablePreflightCheckInPlaceUpdate(t *testing.T) {
+	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.RuntimeSDK, true)
+	const target = "v1.31.0"
+	for _, tt := range []struct {
+		name             string
+		worker           bool
+		otherCluster     bool
+		otherNamespace   bool
+		pendingHook      bool
+		updateAnnotation bool
+		disabled         bool
+		wantBlocked      bool
+	}{
+		{name: "pending UpdateMachine", pendingHook: true, wantBlocked: true},
+		{name: "update in progress annotation", updateAnnotation: true, wantBlocked: true},
+		{name: "control plane update complete"},
+		{name: "worker update", worker: true, pendingHook: true},
+		{name: "another cluster", otherCluster: true, pendingHook: true},
+		{name: "another namespace", otherNamespace: true, pendingHook: true},
+		{name: "in-place updates disabled", disabled: true, pendingHook: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.InPlaceUpdates, !tt.disabled)
+			cp := builder.ControlPlane("ns", "cp").WithVersion(target).Build()
+			g.Expect(contract.ControlPlane().StatusVersion().Set(cp, target)).To(Succeed())
+			cluster := builder.Cluster("ns", "c").WithControlPlane(cp).Build()
+			namespace, clusterName := cluster.Namespace, cluster.Name
+			if tt.otherNamespace {
+				namespace = "other"
+			}
+			if tt.otherCluster {
+				clusterName = "other"
+			}
+			labels := map[string]string{}
+			if !tt.worker {
+				labels[clusterv1.MachineControlPlaneLabel] = ""
+			}
+			machine := builder.Machine(namespace, "machine").WithClusterName(clusterName).WithLabels(labels).WithVersion(target).Build()
+			if tt.pendingHook {
+				hooks.MarkObjectAsPending(machine, runtimehooksv1.UpdateMachine)
+			}
+			if tt.updateAnnotation {
+				machine.Annotations = map[string]string{clusterv1.UpdateInProgressAnnotation: "{}"}
+			}
+			r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(machine).Build()}
+			msg, err := r.controlPlaneStablePreflightCheck(ctx, cp, cluster, target)
+			g.Expect(err).NotTo(HaveOccurred())
+			if tt.wantBlocked {
+				g.Expect(msg).NotTo(BeNil())
+				g.Expect(*msg).To(ContainSubstring("is upgrading"))
+			} else {
+				g.Expect(msg).To(BeNil())
+			}
+		})
+	}
+}
+
+func TestControlPlaneStablePreflightCheckCanceledList(t *testing.T) {
+	g := NewWithT(t)
+	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.RuntimeSDK, true)
+	utilfeature.SetFeatureGateDuringTest(t, features.Gates, features.InPlaceUpdates, true)
+	const target = "v1.31.0"
+	cp := builder.ControlPlane("ns", "cp").WithVersion(target).Build()
+	g.Expect(contract.ControlPlane().StatusVersion().Set(cp, target)).To(Succeed())
+	cluster := builder.Cluster("ns", "c").WithControlPlane(cp).Build()
+	c := fake.NewClientBuilder().WithScheme(fakeScheme).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+			return ctx.Err()
+		},
+	}).Build()
+	r := &Reconciler{Client: c}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	msg, err := r.controlPlaneStablePreflightCheck(canceled, cp, cluster, target)
+	g.Expect(err).To(MatchError(context.Canceled))
+	g.Expect(msg).To(BeNil())
 }

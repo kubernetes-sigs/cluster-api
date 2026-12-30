@@ -47,11 +47,13 @@ import (
 	topologynames "sigs.k8s.io/cluster-api/internal/topology/names"
 	"sigs.k8s.io/cluster-api/internal/topology/ownerrefs"
 	"sigs.k8s.io/cluster-api/internal/topology/selectors"
+	"sigs.k8s.io/cluster-api/internal/util/inplace"
 	"sigs.k8s.io/cluster-api/pkg/features"
 	runtimeclient "sigs.k8s.io/cluster-api/pkg/runtimesdk/client"
 	"sigs.k8s.io/cluster-api/pkg/runtimesdk/hooks"
 	"sigs.k8s.io/cluster-api/util"
 	"sigs.k8s.io/cluster-api/util/cache"
+	"sigs.k8s.io/cluster-api/util/collections"
 	conversionutil "sigs.k8s.io/cluster-api/util/conversion"
 )
 
@@ -607,6 +609,20 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 		return *currentVersion, nil
 	}
 
+	workersPending := workersNeedUpgradeTo(s, *currentVersion)
+	upgradePending := workersPending || hooks.IsPending(runtimehooksv1.AfterControlPlaneUpgrade, s.Current.Cluster) ||
+		hooks.IsPending(runtimehooksv1.AfterClusterUpgrade, s.Current.Cluster)
+	if features.Gates.Enabled(features.InPlaceUpdates) && upgradePending {
+		machines, err := collections.GetControlPlaneMachinesForCluster(ctx, g.Client, s.Current.Cluster)
+		if err != nil {
+			return "", pkgerrors.Wrap(err, "failed to check for in-place updates of control plane Machines")
+		}
+		if machines.Filter(inplace.IsUpdateInProgress).Len() > 0 {
+			s.UpgradeTracker.ControlPlane.IsUpgrading = true
+			return *currentVersion, nil
+		}
+	}
+
 	// if the control plane is not upgrading, before making further considerations about if to pick up another version,
 	// we should call the AfterControlPlaneUpgrade and the BeforeWorkersUpgrade hooks if not already done.
 	if features.Gates.Enabled(features.RuntimeSDK) {
@@ -638,11 +654,7 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 	// and workers.
 	// If the MachineDeployments/MachinePools are required to upgrade, then do not pick up the next control plane version yet.
 	// We will pick up the new version after the MachineDeployments/MachinePools finish upgrading.
-	if len(s.UpgradeTracker.MachineDeployments.UpgradePlan) > 0 && s.UpgradeTracker.MachineDeployments.UpgradePlan[0] == *currentVersion {
-		s.UpgradeTracker.ControlPlane.IsWaitingForWorkersUpgrade = true
-		return *currentVersion, nil
-	}
-	if len(s.UpgradeTracker.MachinePools.UpgradePlan) > 0 && s.UpgradeTracker.MachinePools.UpgradePlan[0] == *currentVersion {
+	if workersPending {
 		s.UpgradeTracker.ControlPlane.IsWaitingForWorkersUpgrade = true
 		return *currentVersion, nil
 	}
@@ -742,11 +754,15 @@ func (g *generator) computeControlPlaneVersion(ctx context.Context, s *scope.Sco
 	return nextVersion, nil
 }
 
+func workersNeedUpgradeTo(s *scope.Scope, version string) bool {
+	mdPlan := s.UpgradeTracker.MachineDeployments.UpgradePlan
+	mpPlan := s.UpgradeTracker.MachinePools.UpgradePlan
+	return (len(mdPlan) > 0 && mdPlan[0] == version) || (len(mpPlan) > 0 && mpPlan[0] == version)
+}
+
 func getHooksToMarkPending(s *scope.Scope, nextVersion string) []runtimecatalog.Hook {
 	hooksToMarkPending := []runtimecatalog.Hook{runtimehooksv1.AfterControlPlaneUpgrade}
-	machineDeploymentPendingUpgrade := len(s.UpgradeTracker.MachineDeployments.UpgradePlan) > 0 && s.UpgradeTracker.MachineDeployments.UpgradePlan[0] == nextVersion
-	machinePoolPendingUpgrade := len(s.UpgradeTracker.MachinePools.UpgradePlan) > 0 && s.UpgradeTracker.MachinePools.UpgradePlan[0] == nextVersion
-	if machineDeploymentPendingUpgrade || machinePoolPendingUpgrade {
+	if workersNeedUpgradeTo(s, nextVersion) {
 		hooksToMarkPending = append(hooksToMarkPending, runtimehooksv1.BeforeWorkersUpgrade, runtimehooksv1.AfterWorkersUpgrade)
 	}
 	return hooksToMarkPending

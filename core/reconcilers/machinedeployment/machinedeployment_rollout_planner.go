@@ -69,6 +69,8 @@ type rolloutPlanner struct {
 	inPlaceUpdateCandidatesNotAffectingAvailability sets.Set[string]
 	replaceCandidates                               sets.Set[string]
 
+	newMSPreflightCheckErrMessages []string
+
 	// pendingRetryAfter is the latest time at which a CanUpdateMachineSet result of a pending oldMS expires;
 	// it is zero if no oldMS is pending.
 	pendingRetryAfter time.Time

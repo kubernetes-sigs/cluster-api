@@ -688,6 +688,7 @@ func setupReconcilers(ctx context.Context, mgr ctrl.Manager, watchNamespace stri
 		APIReader:                   mgr.GetAPIReader(),
 		ClusterCache:                clusterCache,
 		RuntimeClient:               runtimeClient,
+		PreflightChecks:             machineSetPreflightChecksSet,
 		WatchFilterValue:            watchFilterValue,
 		RemoteConnectionGracePeriod: remoteConnectionGracePeriod,
 		RemoteConditionsGracePeriod: remoteConditionsGracePeriod,

@@ -14,6 +14,19 @@ to the changes.
 
 Enabling `MachineSetPreflightChecks` provides safety in such circumstances by making sure that a Machine is only created when it is safe to do so.
 
+## Interaction with MachineDeployment rollouts
+
+During a rolling update, the MachineDeployment controller evaluates the same preflight checks for the new MachineSet.
+While the preflight checks are not passing, scaling down the old MachineSets for replacing Machines is deferred, because
+Machines deleted in this timeframe could not be replaced until the preflight checks pass, e.g. for the whole duration of
+a control plane upgrade, and the MachineDeployment would be left with less replicas than desired.
+
+Please note that:
+* Scaling down old MachineSets to align to the MachineDeployment `spec.replicas`, e.g. when the user reduces the number
+  of replicas, is not deferred.
+* Machines rolled out with in-place updates are not impacted, because moving Machines to the new MachineSet does not
+  depend on the creation of new Machines.
+
 ## Supported PreflightChecks
 
 ### `ControlPlaneIsStable`

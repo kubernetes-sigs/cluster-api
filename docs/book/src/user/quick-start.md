@@ -1833,7 +1833,24 @@ kind get kubeconfig --name capi-quickstart > capi-quickstart.kubeconfig
 
 The Kubernetes in-tree cloud provider implementations are being [removed](https://github.com/kubernetes/enhancements/tree/master/keps/sig-cloud-provider/2395-removing-in-tree-cloud-providers) in favor of external cloud providers (also referred to as "out-of-tree"). This requires deploying a new component called the cloud-controller-manager which is responsible for running all the cloud specific controllers that were previously run in the kube-controller-manager. To learn more, see [this blog post](https://kubernetes.io/blog/2019/04/17/the-future-of-cloud-providers-in-kubernetes/).
 
-{{#tabs name:"tab-install-cloud-provider" tabs:"Azure,OpenStack,Oxide,Scaleway"}}
+{{#tabs name:"tab-install-cloud-provider" tabs:"AWS,Azure,OpenStack,Oxide,Scaleway"}}
+{{#tab AWS}}
+
+The default cluster template of the AWS provider already installs the [AWS cloud-controller-manager](https://github.com/kubernetes/cloud-provider-aws) and the AWS EBS CSI driver in the workload cluster. The template sets `cloud-provider: external` in the Kubeadm configuration and labels the `Cluster` with `ccm: external` and `csi: external`, which match the `ClusterResourceSets` that apply their manifests. Therefore, no further action is required if you generated the cluster with the default template.
+
+The cloud-controller-manager version should match the Kubernetes minor version of the workload cluster. The default template allows overriding it with the `KUBERNETES_AWS_CCM_VERSION` variable, which must be set before running `clusterctl generate cluster`.
+
+If you are using a template that does not install it, for example a custom one, install the official cloud-provider-aws Helm chart on the workload cluster:
+
+```bash
+helm repo add aws-cloud-controller-manager https://kubernetes.github.io/cloud-provider-aws
+helm repo update
+helm upgrade --install aws-cloud-controller-manager aws-cloud-controller-manager/aws-cloud-controller-manager --kubeconfig=./capi-quickstart.kubeconfig
+```
+
+For more information, see the [CAPA book](https://cluster-api-aws.sigs.k8s.io/topics/external-cloud-provider-with-ebs-csi-driver).
+
+{{#/tab }}
 {{#tab Azure}}
 
 Install the official cloud-provider-azure Helm chart on the workload cluster:

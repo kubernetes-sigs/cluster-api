@@ -24,6 +24,8 @@ patches:
 - path: manager_webhook_patch.yaml
 # Inject certificate in the webhook definition.
 - path: webhookcainjection_patch.yaml
+# Aggregate base-manager-role into manager-role.
+- path: manager_role_aggregation_patch.yaml
 
 replacements:
 - source: # Add cert-manager annotation to ValidatingWebhookConfiguration, MutatingWebhookConfiguration and CRDs

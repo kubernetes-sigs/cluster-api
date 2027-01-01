@@ -183,36 +183,36 @@ func convertFromUnstructuredConditions(conditions []any) ([]metav1.Condition, er
 			continue
 		}
 
-		var conditionType string
+		conditionType, convErr := "", error(nil)
 		if v, ok := cMap["type"]; ok {
-			conditionType = v.(string)
+			conditionType = stringConditionField(v, "type", &convErr)
 		}
 
 		var status string
 		if v, ok := cMap["status"]; ok {
-			status = v.(string)
+			status = stringConditionField(v, "status", &convErr)
 		}
 
 		var observedGeneration int64
 		if v, ok := cMap["observedGeneration"]; ok {
-			observedGeneration = v.(int64)
+			observedGeneration = int64ConditionField(v, "observedGeneration", &convErr)
 		}
 
 		var lastTransitionTime metav1.Time
-		if v, ok := cMap["lastTransitionTime"]; ok && v != nil && v.(string) != "" {
-			if err := lastTransitionTime.UnmarshalQueryParameter(v.(string)); err != nil {
+		if v, ok := cMap["lastTransitionTime"]; ok && v != nil && stringConditionField(v, "lastTransitionTime", &convErr) != "" {
+			if err := lastTransitionTime.UnmarshalQueryParameter(stringConditionField(v, "lastTransitionTime", &convErr)); err != nil {
 				return nil, pkgerrors.Wrapf(err, "failed to unmarshal lastTransitionTime value: %s", v)
 			}
 		}
 
 		var reason string
 		if v, ok := cMap["reason"]; ok {
-			reason = v.(string)
+			reason = stringConditionField(v, "reason", &convErr)
 		}
 
 		var message string
 		if v, ok := cMap["message"]; ok {
-			message = v.(string)
+			message = stringConditionField(v, "message", &convErr)
 		}
 
 		c := metav1.Condition{
@@ -223,7 +223,7 @@ func convertFromUnstructuredConditions(conditions []any) ([]metav1.Condition, er
 			Reason:             reason,
 			Message:            message,
 		}
-		if err := validateAndFixConvertedCondition(&c); err != nil {
+		if convErr != nil { return nil, convErr } else if err := validateAndFixConvertedCondition(&c); err != nil {
 			return nil, err
 		}
 
@@ -256,4 +256,26 @@ func validateAndFixConvertedCondition(c *metav1.Condition) error {
 	// NOTE: Other metav1.Condition validations rules, e.g. regex, are not enforced at this stage; they will be enforced by the API server at a later stage.
 
 	return nil
+}
+
+func stringConditionField(v interface{}, field string, err *error) string {
+	s, ok := v.(string)
+	if !ok {
+		if *err == nil {
+			*err = pkgerrors.Errorf("invalid type %T for condition field %q, expected string", v, field)
+		}
+		return ""
+	}
+	return s
+}
+
+func int64ConditionField(v interface{}, field string, err *error) int64 {
+	n, ok := v.(int64)
+	if !ok {
+		if *err == nil {
+			*err = pkgerrors.Errorf("invalid type %T for condition field %q, expected int64", v, field)
+		}
+		return 0
+	}
+	return n
 }

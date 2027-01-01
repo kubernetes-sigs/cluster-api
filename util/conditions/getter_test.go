@@ -644,3 +644,26 @@ func (o objectWithValueGetter) GetConditions() []metav1.Condition {
 func (o *objectWithValueGetter) SetConditions(conditions []metav1.Condition) {
 	o.Status.Conditions = conditions
 }
+
+func TestConvertFromUnstructuredConditionsWrongTypedFields(t *testing.T) {
+	for _, field := range []string{"type", "status", "reason", "message", "lastTransitionTime", "observedGeneration"} {
+		t.Run(field, func(t *testing.T) {
+			condition := map[string]any{
+				"type":               "Ready",
+				"status":             "True",
+				"reason":             "Ready",
+				"message":            "ready",
+				"lastTransitionTime": "2024-01-01T00:00:00Z",
+				"observedGeneration": int64(1),
+			}
+			if field == "observedGeneration" {
+				condition[field] = "1"
+			} else {
+				condition[field] = int64(123)
+			}
+			if _, err := convertFromUnstructuredConditions([]any{condition}); err == nil {
+				t.Fatalf("expected error for wrong-typed %s", field)
+			}
+		})
+	}
+}

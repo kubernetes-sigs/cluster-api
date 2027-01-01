@@ -19,6 +19,7 @@ package certs
 import (
 	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math"
@@ -62,6 +63,11 @@ func (cfg *Config) NewSignedCert(key crypto.Signer, caCert *x509.Certificate, ca
 		return nil, pkgerrors.New("must specify at least one ExtKeyUsage")
 	}
 
+	keyUsage := x509.KeyUsageDigitalSignature
+	if _, isRSA := key.Public().(*rsa.PublicKey); isRSA {
+		keyUsage |= x509.KeyUsageKeyEncipherment
+	}
+
 	tmpl := x509.Certificate{
 		Subject: pkix.Name{
 			CommonName:   cfg.CommonName,
@@ -72,7 +78,7 @@ func (cfg *Config) NewSignedCert(key crypto.Signer, caCert *x509.Certificate, ca
 		SerialNumber: serial,
 		NotBefore:    caCert.NotBefore,
 		NotAfter:     time.Now().Add(DefaultCertDuration).UTC(),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		KeyUsage:     keyUsage,
 		ExtKeyUsage:  cfg.Usages,
 	}
 
